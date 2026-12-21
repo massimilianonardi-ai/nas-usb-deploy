@@ -9,7 +9,7 @@ This is an operator procedure, not an automated VM rollback. Use a powered-off s
 
 ## After rollback
 
-Inspect the actual snapshot baseline first; do not reinstall working NAS-USB or overwrite existing containers. Check Ubuntu, native Podman, Git and NAS-USB. If NAS-USB is absent, follow the [NAS-USB v0.4.0 instructions](https://github.com/massimilianonardi-ai/nas-usb/tree/v0.4.0) and restore the correct guest controller/configuration after verification, not a guessed PCI address. Verify its service and /srv/nas mount root before installing applications. No new storage policy is introduced by this repository.
+Inspect the actual snapshot baseline first; do not reinstall working NAS-USB or overwrite existing containers. Check Ubuntu, native Podman, Git and NAS-USB. If NAS-USB is absent, follow the [NAS-USB v0.4.0 instructions](https://github.com/massimilianonardi-ai/nas-usb/tree/c0734202e3a150e557fac78877dc16a68d2465a7) and restore the correct guest controller/configuration after verification, not a guessed PCI address. Verify its service and /srv/nas mount root before installing applications. No new storage policy is introduced by this repository.
 
 If no checkout exists:
 
@@ -22,8 +22,7 @@ cd nas-usb-deploy
 Otherwise use the existing checkout and git pull --ff-only. Review and run ./tools/status before proceeding. On a clean application baseline (no existing containers, corresponding units, or Jellyfin named volumes):
 
 ```sh
-./nas-services/install
-./jellyfin/install
+./nas-services/install && ./jellyfin/install
 ```
 
 Choose the intended existing NAS directory (normally /srv/nas), enable the optional NAS Services systemd unit (answer y), create its administrator interactively, and complete both Jellyfin installer/adoption prompts. Do not run these commands against an existing application. If a command fails, stop and inspect before continuing. GHCR NAS Services may require authorized read:packages login; never paste credentials into logs. Complete Jellyfin setup in the UI and disable unsafe removable-media scan/cleanup triggers before adding real libraries.
