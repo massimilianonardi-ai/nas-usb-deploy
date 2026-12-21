@@ -4,7 +4,7 @@ This is an operator procedure, not an automated VM rollback. Use a powered-off s
 
 ## Before rollback
 
-- Stop NAS Services and Jellyfin before stopping NAS-USB. Verify that there are no remaining mounts under /srv/nas and inspect the NAS-USB journal for cleanup errors. Do not force/lazy unmount or power off with busy disks. Complete normal VM shutdown before restoring the selected snapshot; do not power-cycle the hub while the VM is running.
+- Stop the installed application services (NAS Services, Jellyfin and Paperless if present) before stopping NAS-USB. Verify that there are no remaining mounts under /srv/nas and inspect the NAS-USB journal for cleanup errors. Do not force/lazy unmount or power off with busy disks. Complete normal VM shutdown before restoring the selected snapshot; do not power-cycle the hub while the VM is running.
 - The previous clean application installation was verified on the reference VM. The simplified direct systemd installation paths need a new clean-baseline run when practical. Keep a recoverable snapshot/backup if the current setup needs to be retained.
 
 ## After rollback
@@ -19,20 +19,20 @@ git clone https://github.com/massimilianonardi-ai/nas-usb-deploy.git
 cd nas-usb-deploy
 ```
 
-Otherwise use the existing checkout and git pull --ff-only. Review and run ./tools/status before proceeding. On a clean application baseline (no existing containers, corresponding units, or Jellyfin named volumes):
+Otherwise use the existing checkout and git pull --ff-only. Review and run ./tools/status before proceeding. On a clean application baseline (no existing containers, corresponding units, or dedicated application volumes, Paperless network and secret):
 
 ```sh
-./nas-services/install && ./jellyfin/install
+./nas-services/install && ./jellyfin/install && ./paperless/install
 ```
 
-Choose the intended existing NAS directory (normally /srv/nas), confirm each installation once, and create the NAS Services administrator interactively. Both installers install and enable their ordinary permanent systemd service. Do not run these commands against an existing application. If a command fails, stop and inspect before continuing. GHCR NAS Services may require authorized read:packages login; never paste credentials into logs. Complete Jellyfin setup in the UI and disable unsafe removable-media scan/cleanup triggers before adding real libraries.
+Choose the intended existing NAS directory (normally /srv/nas), confirm each installation once, and create the NAS Services administrator interactively. All installers install and enable their ordinary permanent systemd service; Paperless pulls a private broker dependency. Do not run these commands against an existing application. If a command fails, stop and inspect before continuing. GHCR NAS Services may require authorized read:packages login; never paste credentials into logs. Complete Jellyfin setup in the UI and disable unsafe removable-media scan/cleanup triggers before adding real libraries. Create the Paperless administrator in its UI; use disposable documents only until independent backup/restore is validated.
 
 ## Acceptance
 
 ```sh
 ./tools/status
-systemctl status nas-usb.service nas-services.service jellyfin.service --no-pager
+systemctl status nas-usb.service nas-services.service jellyfin.service paperless.service paperless-broker.service --no-pager
 sudo podman ps
 ```
 
-Check Cockpit and Webmin, SMB access, Jellyfin UI and healthy status. Use disposable files/media first. Confirm no writes to absent-volume fallback directories, effective RO/RW and propagation of nested and newly mounted disks, and orderly stop/start before VM reboot/shutdown validation. Both application units order after NAS-USB only when participating in the same transaction; manually stop consumers before independent NAS-USB stop. No forced shutdown. Controlled updates, durable application state migration and backup/restore remain separate work; a clean trial deployment is not evidence that these work.
+Check Cockpit and Webmin, SMB access, Jellyfin UI and healthy status, Paperless login, broker and disposable-document OCR/search. Use disposable files/media first. Confirm no writes to absent-volume fallback directories, effective RO/RW and propagation of nested and newly mounted disks, and orderly stop/start before VM reboot/shutdown validation. All three application units order after NAS-USB only when participating in the same transaction; manually stop consumers before independent NAS-USB stop. No forced shutdown. Controlled updates, durable application state migration and backup/restore remain separate work; a clean trial deployment is not evidence that these work.

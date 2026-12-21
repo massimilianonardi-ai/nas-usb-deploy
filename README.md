@@ -27,26 +27,27 @@ If cloned elsewhere, use that checkout path. Review changes before executing an 
 | --- | --- | --- |
 | NAS Services | [install](nas-services/install), [operational reference](nas-services/README.md) | Pending safe state migration |
 | Jellyfin | [install](jellyfin/install), [operational reference](jellyfin/README.md) | Pending |
-| Paperless-ngx | Not installed; stack and storage design pending | Pending |
+| Paperless-ngx | [install](paperless/install), [operational reference](paperless/README.md) | Pending |
 
 ## Installation on a clean VM
 
 ```sh
 ./nas-services/install
 ./jellyfin/install
+./paperless/install
 ```
 
-Both installers use the same sequence: pull the pinned image, create a stopped container, install the permanent systemd unit, start through systemd, complete application-specific setup and enable boot. They refuse existing containers and service files; Jellyfin also refuses existing config/cache volumes. No special migration or transient startup command is needed. See [Clean deployment](clean-deployment.md) for rollback preparation.
+All installers use the same model: pull selected versioned images, create stopped containers, install permanent systemd units, start through systemd and enable boot after initial checks. They refuse existing state. Paperless uses a private Valkey broker and local SQLite; only paperless.service is operated/enabled. No special migration or transient startup command is needed. See [Clean deployment](clean-deployment.md) for rollback preparation.
 
 ## Normal operation on an installed VM
 
 ```sh
-sudo systemctl start nas-services.service jellyfin.service
-sudo systemctl stop nas-services.service jellyfin.service
-sudo systemctl restart nas-services.service jellyfin.service
+sudo systemctl start nas-services.service jellyfin.service paperless.service
+sudo systemctl stop nas-services.service jellyfin.service paperless.service
+sudo systemctl restart nas-services.service jellyfin.service paperless.service
 ```
 
-The service units start and stop existing containers. No install script is involved during normal startup, shutdown or restart. Both are ordered after nas-usb.service when in the same transaction. Stop consumers before independently stopping NAS-USB.
+The service units start and stop existing containers. No install script is involved during normal startup, shutdown or restart. All three application services are ordered after nas-usb.service when in the same transaction. Stop consumers before independently stopping NAS-USB.
 
 ## Read-only inventory of an existing VM
 
@@ -62,4 +63,4 @@ The command accepts no arguments. It reports host identity, containers and image
 
 Keep application-specific install/update commands, host unit templates and non-secret configuration examples here. Store actual credentials, host-local configuration, data, and backups outside Git. No additional host package installer, automatic image replacement, or NAS Services automated tests. No changes to the existing VM are required by the repository migration.
 
-The next work is clean deployment validation, safe backup and state preservation, and operator-controlled upgrades. Paperless-ngx, the web entrypoint and shared-content model remain separate design workstreams within the [active handoff](https://github.com/massimilianonardi-ai/rumiai-dev/blob/main/handoff/nas-usb-file-services.md).
+The next work is clean deployment validation, safe backup and state preservation, and operator-controlled upgrades. Paperless clean installation validation, the web entrypoint and shared-content model remain active workstreams within the [active handoff](https://github.com/massimilianonardi-ai/rumiai-dev/blob/main/handoff/nas-usb-file-services.md).

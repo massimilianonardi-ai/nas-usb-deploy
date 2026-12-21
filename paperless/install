@@ -1,0 +1,165 @@
+#!/bin/sh
+# Fresh Paperless-ngx installation using native Podman and systemd.
+
+main()
+{
+    image=ghcr.io/paperless-ngx/paperless-ngx@sha256:c73251886e7a45378371a3995a8dd29868e2e0473b02caf8c1da40f24df52628
+    broker_image=docker.io/valkey/valkey:9.2.2-alpine3.25
+
+    [ "$#" -eq 0 ] || _fail 1 'Usage: ./paperless/install (no arguments).'
+    case "$0" in
+        */*) dir=${0%/*} ;;
+        *) dir=. ;;
+    esac
+    ( : </dev/tty >/dev/tty ) 2>/dev/null || _fail 2 'An interactive terminal is required.'
+    uid=$(id -u) || _fail 3 'Cannot determine host UID.'
+    gid=$(id -g) || _fail 4 'Cannot determine host GID.'
+    [ "$uid" != 0 ] || _fail 5 'Run as the intended non-root administrative user, not sudo.'
+    command -v sudo >/dev/null 2>&1 || _fail 6 'Host sudo is required.'
+    command -v podman >/dev/null 2>&1 || _fail 7 'Native Podman is required.'
+    command -v systemctl >/dev/null 2>&1 || _fail 8 'Host systemctl is required.'
+    timezone=$(timedatectl show -p Timezone --value) || _fail 9 'Cannot determine host timezone.'
+    [ -n "$timezone" ] || _fail 10 'Host timezone is empty.'
+    sudo -v </dev/tty || _fail 11 'Host sudo authentication failed.'
+
+    for name in paperless paperless-broker; do
+        sudo podman container exists "$name"
+        case $? in
+            0) _fail 12 "Container already exists: $name" ;;
+            1) ;;
+            *) _fail 13 "Cannot inspect container: $name" ;;
+        esac
+        [ -s "$dir/$name.service" ] || _fail 14 "Local unit missing or empty: $name.service"
+        if sudo test -e "/etc/systemd/system/$name.service" || sudo test -L "/etc/systemd/system/$name.service"; then
+            _fail 15 "Service file already exists: $name.service"
+        fi
+        if sudo systemctl cat "$name.service" >/dev/null 2>&1; then
+            _fail 16 "Service already registered: $name.service"
+        fi
+    done
+    for volume in paperless-data paperless-media paperless-consume paperless-export paperless-broker-data; do
+        sudo podman volume exists "$volume"
+        case $? in
+            0) _fail 17 "Volume already exists: $volume; preserve its state." ;;
+            1) ;;
+            *) _fail 18 "Cannot inspect volume: $volume" ;;
+        esac
+    done
+    sudo podman network exists paperless-net
+    case $? in
+        0) _fail 19 'Network paperless-net already exists.' ;;
+        1) ;;
+        *) _fail 20 'Cannot inspect Paperless network.' ;;
+    esac
+    secrets=$(sudo podman secret ls --format '{{.Name}}') || _fail 21 'Cannot list Podman secret names.'
+    if printf '%s\n' "$secrets" | grep -Fxq paperless-secret-key; then
+        _fail 22 'Paperless secret already exists; preserve it.'
+    fi
+
+    printf 'Paperless-ngx: %s\nValkey: %s\nUser: %s:%s\nTimezone: %s\n' "$image" "$broker_image" "$uid" "$gid" "$timezone"
+    printf '%s\n' 'SQLite database, managed documents, import/export and broker data use dedicated Podman volumes.'
+    printf '%s\n' 'Only HTTP port 8000 is published. Restrict access to trusted clients; create the first administrator promptly.'
+    printf '%s\n' 'No removable NAS directory is mounted. Use disposable documents until independent backup and restore are validated.'
+    printf 'Install Paperless-ngx and enable automatic startup at boot? [y/N] ' >/dev/tty
+    IFS= read -r answer </dev/tty || _fail 23 'No confirmation received.'
+    case "$answer" in
+        y|Y|yes|YES|s|S|si|SI|sì|SÌ) ;;
+        *) _fail 24 'Installation cancelled.' ;;
+    esac
+
+    sudo podman pull "$image" || _fail 25 'Paperless image pull failed.'
+    sudo podman pull "$broker_image" || _fail 26 'Valkey image pull failed.'
+    sudo podman network create paperless-net || _fail 27 'Cannot create private application network.'
+
+    # Generate a stable signing key without printing it or putting it in Git or argv.
+    random=$(od -An -N 48 -tx1 /dev/urandom) || _fail 28 'Cannot generate signing key.'
+    secret=$(printf '%s' "$random" | tr -d '[:space:]') || _fail 29 'Cannot encode signing key.'
+    [ "${#secret}" -eq 96 ] || _fail 30 'Unexpected signing key length.'
+    printf '%s' "$secret" | sudo podman secret create paperless-secret-key - >/dev/null ||
+        _fail 31 'Cannot store signing key in Podman.'
+    unset random secret
+
+    sudo podman create \
+        --name paperless-broker \
+        --pull=never \
+        --network paperless-net \
+        --stop-timeout=120 \
+        -v paperless-broker-data:/data \
+        "$broker_image" valkey-server --appendonly yes ||
+        _fail 32 'Cannot create Valkey container.'
+
+    sudo podman create \
+        --name paperless \
+        --pull=never \
+        --network paperless-net \
+        --stop-timeout=120 \
+        --tz=local \
+        -p 8000:8000/tcp \
+        --env "USERMAP_UID=$uid" \
+        --env "USERMAP_GID=$gid" \
+        --env "PAPERLESS_TIME_ZONE=$timezone" \
+        --env PAPERLESS_OCR_LANGUAGE=ita+eng \
+        --env PAPERLESS_DBENGINE=sqlite \
+        --env PAPERLESS_REDIS=redis://paperless-broker:6379 \
+        --secret "paperless-secret-key,type=mount,uid=$uid,gid=$gid,mode=0400" \
+        --env PAPERLESS_SECRET_KEY_FILE=/run/secrets/paperless-secret-key \
+        -v paperless-data:/usr/src/paperless/data \
+        -v paperless-media:/usr/src/paperless/media \
+        -v paperless-consume:/usr/src/paperless/consume \
+        -v paperless-export:/usr/src/paperless/export \
+        "$image" || _fail 33 'Cannot create Paperless container.'
+
+    for name in paperless-broker paperless; do
+        sudo sh -c 'umask 022; set -C; cat > "$1"' sh "/etc/systemd/system/$name.service" < "$dir/$name.service" ||
+            _fail 34 "Cannot install unit without overwriting: $name.service"
+    done
+    sudo systemctl daemon-reload || _fail 35 'systemd daemon-reload failed.'
+    sudo systemctl start paperless.service || _start_fail 36 'Service startup failed.'
+
+    # Initial database migrations may take longer than a simple process start.
+    printf '%s\n' 'Checking Paperless HTTP readiness and broker availability (up to 180 seconds).'
+    count=0
+    while :; do
+        for name in paperless paperless-broker; do
+            restarts=$(sudo systemctl show -p NRestarts --value "$name.service") ||
+                _start_fail 37 "Cannot inspect restart counter: $name"
+            [ "$restarts" = 0 ] || _start_fail 38 "Unexpected restart count for $name: $restarts"
+        done
+        if sudo systemctl is-active --quiet paperless.service &&
+           sudo systemctl is-active --quiet paperless-broker.service &&
+           sudo podman exec paperless-broker valkey-cli ping 2>/dev/null | grep -Fxq PONG &&
+           sudo podman exec paperless curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8000/ 2>/dev/null; then
+            break
+        fi
+        [ "$count" -lt 36 ] || _start_fail 39 'Initial HTTP/broker readiness not reached.'
+        sleep 5 || _start_fail 40 'Readiness observation interrupted.'
+        count=$((count + 1))
+    done
+
+    sudo systemctl enable paperless.service || _start_fail 41 'Cannot enable Paperless for boot.'
+    sudo systemctl is-enabled --quiet paperless.service || _start_fail 42 'Paperless is not enabled for boot.'
+    printf '%s\n' 'Paperless is running. Open http://NAS-host:8000 and create the initial administrator in the web UI.'
+    printf '%s\n' 'Do not import irreplaceable documents until backup and restore are validated.'
+}
+
+_start_fail()
+{
+    failure_code=$1
+    shift
+    sudo systemctl disable --now paperless.service ||
+        printf '%s\n' 'Could not stop/disable Paperless; inspect services before retrying.' >&2
+    sudo systemctl stop paperless-broker.service ||
+        printf '%s\n' 'Could not stop broker; inspect it before retrying.' >&2
+    _fail "$failure_code" "$@"
+}
+
+_fail()
+{
+    code=$1
+    shift
+    printf 'paperless install [%s]: %s\n' "$code" "$*" >&2
+    printf '%s\n' 'No automatic deletion is performed; inspect retained state before retrying.' >&2
+    exit "$code"
+}
+
+main "$@"

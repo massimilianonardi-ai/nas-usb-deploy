@@ -1,0 +1,19 @@
+[Unit]
+Description=Paperless-ngx container
+Wants=network-online.target
+Requires=paperless-broker.service
+After=network-online.target nas-usb.service paperless-broker.service
+RequiresMountsFor=/var/lib/containers/storage
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/podman start --attach --sig-proxy=false paperless
+ExecStop=/usr/bin/podman stop --ignore --time=120 paperless
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=150s
+KillMode=process
+Delegate=yes
+
+[Install]
+WantedBy=multi-user.target
