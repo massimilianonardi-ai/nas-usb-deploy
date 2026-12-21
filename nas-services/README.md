@@ -4,21 +4,15 @@ Use native Ubuntu Podman on the dedicated NAS VM. The setup publishes the native
 
 ### Interactive setup
 
-On a clean Ubuntu VM with Podman installed, run the [install](install) script. No repository checkout or new OCI build is needed.
+On a clean Ubuntu VM with Podman installed, first obtain the [local checkout](../README.md#local-checkout), then run the [install](install) script from the checkout root. No new OCI build is needed.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/massimilianonardi-ai/nas-usb-deploy/main/nas-services/install | sh
+./nas-services/install
 ```
 
-Or:
+Review the local script and its sibling nas-services.service before running it; invoking sh nas-services/install is equivalent. Streaming the script from the network is not a supported deployment path. It requires an interactive terminal and sudo access, accepts no arguments, and uses the exact published Build 6 digest. It asks for the existing absolute host NAS directory (default /srv/nas), checks the source mount propagation, and asks whether to install the optional systemd unit (default no), pulls the private OCI (prompts for registry login if necessary), creates the container with native ports published on all host interfaces and the selected directory recursively bound to /srv/nas with rw,rbind,rslave, inherits the host timezone with --tz=local and starts through host systemd. It then asks for the administrator username, creates the account with sudo membership and immediately invokes passwd interactively inside the container. No password is stored in the script or passed as a command argument. The only optional installed NAS Services-specific host file is the systemd unit, read from the same local directory as the installer; the unit starts the existing container and enables boot startup. If not selected, no permanent unit is installed.
 
-```sh
-wget -qO- https://raw.githubusercontent.com/massimilianonardi-ai/nas-usb-deploy/main/nas-services/install | sh
-```
-
-Review the script before running it; downloading it first and invoking sh install is equivalent. It requires an interactive terminal and sudo access, accepts no arguments, and uses the exact published Build 6 digest. It asks for the existing absolute host NAS directory (default /srv/nas), checks the source mount propagation, and asks whether to install the optional systemd unit (default no), pulls the private OCI (prompts for registry login if necessary), creates the container with native ports published on all host interfaces and the selected directory recursively bound to /srv/nas with rw,rbind,rslave, inherits the host timezone with --tz=local and starts through host systemd. It then asks for the administrator username, creates the account with sudo membership and immediately invokes passwd interactively inside the container. No password is stored in the script or passed as a command argument. The only optional installed NAS Services-specific host file is the systemd unit, fetched from the pinned repository revision; the unit starts the existing container and enables boot startup. If not selected, no permanent unit is installed.
-
-The script refuses existing containers or service files and exits on a failed operation with a numbered diagnostic (1–36). It does not roll back partial creation or delete any state; inspect and recover manually before retrying. It does not install Podman, create host users, change AppArmor globally, mount physical disks, change host mount propagation, create or change ownership or permissions of host directories, or set Samba passwords. The selected host directory must exist and its containing mount must be shared or slave. The script rejects the host root and paths containing a colon. An invalid source stops setup before container creation. The script remains external to the image and does not trigger an OCI rebuild. It is the former nas-services/setup script; only its deployment location, pinned unit URL and command name changed. The OCI source and build workflow live in [nas-services](https://github.com/massimilianonardi-ai/nas-services).
+The script refuses existing containers or service files and exits on a failed operation with a numbered diagnostic. It does not roll back partial creation or delete any state; inspect and recover manually before retrying. It does not install Podman, create host users, change AppArmor globally, mount physical disks, change host mount propagation, create or change ownership or permissions of host directories, or set Samba passwords. The selected host directory must exist and its containing mount must be shared or slave. The script rejects the host root and paths containing a colon. An invalid source stops setup before container creation. The script remains external to the image and does not trigger an OCI rebuild. It derives from the former nas-services/setup script; installation behavior is preserved apart from reading the local systemd unit instead of downloading it. The checkout must contain the unit if automatic startup is selected. The OCI source and build workflow live in [nas-services](https://github.com/massimilianonardi-ai/nas-services).
 
 ### Manual alternative
 
@@ -74,7 +68,7 @@ This creates a transient unit, not an installed service. The container stays run
 
 ### Optional automatic startup
 
-For persistent host lifecycle management only, the repository provides [nas-services.service](nas-services.service). It is not embedded in the OCI and no host-side software installer is used. If wanted, save only that unit as /etc/systemd/system/nas-services.service (for example with sudoedit). If the container is running from the transient start above, first stop it with sudo podman stop nas-services. Then:
+For persistent host lifecycle management only, the repository provides [nas-services.service](nas-services.service). It is not embedded in the OCI and no host-side software installer is used. If wanted, install the unit from the local checkout as /etc/systemd/system/nas-services.service (without overwriting an existing unit). If the container is running from the transient start above, first stop it with sudo podman stop nas-services. Then:
 
 ```sh
 sudo systemctl daemon-reload

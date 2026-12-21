@@ -1,15 +1,14 @@
 #!/bin/sh
 # Interactive bootstrap for the existing NAS Services OCI. No host installer.
-# Read prompts from the terminal even when the script is streamed into sh.
+# Run from the local deployment checkout; read prompts from the terminal.
 
 main()
 {
     image=ghcr.io/massimilianonardi-ai/nas-services@sha256:4e817997436de5f2a06b40b133d5874b535ffbaf3702e404ab06201d17d8a8f3
     name=nas-services
     service=/etc/systemd/system/nas-services.service
-    unit_url=https://raw.githubusercontent.com/massimilianonardi-ai/nas-usb-deploy/78738e95d91bfb6ef87e8726f4f2d331e3a18252/nas-services/nas-services.service
 
-    [ "$#" -eq 0 ] || _fail 1 'Usage: sh install (no arguments).'
+    [ "$#" -eq 0 ] || _fail 1 'Usage: ./nas-services/install (no arguments).'
     ( : </dev/tty >/dev/tty ) 2>/dev/null || _fail 2 'An interactive terminal is required.'
     command -v podman >/dev/null 2>&1 || _fail 3 'Install native Ubuntu Podman first.'
     command -v systemd-run >/dev/null 2>&1 || _fail 4 'Host systemd-run is required.'
@@ -60,15 +59,14 @@ main()
     done
 
     if [ "$enable_service" = yes ]; then
-        # The unit is a single, revision-pinned source of truth; no temporary file.
-        if command -v curl >/dev/null 2>&1; then
-            unit=$(curl -fsSL -- "$unit_url") || _fail 15 'Cannot download the optional systemd unit.'
-        elif command -v wget >/dev/null 2>&1; then
-            unit=$(wget -qO- -- "$unit_url") || _fail 16 'Cannot download the optional systemd unit.'
-        else
-            _fail 17 'curl or wget is required to fetch the optional systemd unit.'
-        fi
-        [ -n "$unit" ] || _fail 18 'Downloaded systemd unit is empty.'
+        # Use the unit next to this script in the same local checkout.
+        case "$0" in
+            */*) unit_path=${0%/*}/nas-services.service ;;
+            *) unit_path=./nas-services.service ;;
+        esac
+        [ -f "$unit_path" ] || _fail 37 "Local systemd unit not found: $unit_path"
+        unit=$(cat -- "$unit_path") || _fail 38 "Cannot read local systemd unit: $unit_path"
+        [ -n "$unit" ] || _fail 39 "Local systemd unit is empty: $unit_path"
     fi
 
     printf '%s\n' "Pulling $image"

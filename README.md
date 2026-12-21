@@ -2,6 +2,25 @@
 
 Deployment and operator-controlled lifecycle of applications on the NAS-USB VM, using native Podman, OCI images and ordinary systemd services. Storage discovery, mount modes and physical disk lifecycle remain owned by [nas-usb](https://github.com/massimilianonardi-ai/nas-usb). The [nas-services](https://github.com/massimilianonardi-ai/nas-services) repository owns only image source, internal configuration and publication.
 
+## Local checkout
+
+On the NAS-USB VM, clone the repository once as the administrative user (not as root). The checkout can live in any suitable directory; for example:
+
+```sh
+cd "$HOME"
+git clone https://github.com/massimilianonardi-ai/nas-usb-deploy.git
+cd nas-usb-deploy
+```
+
+All commands below are run from the checkout root. Scripts use sudo only for privileged operations. Update the local scripts explicitly when needed:
+
+```sh
+cd "$HOME/nas-usb-deploy"
+git pull --ff-only
+```
+
+If cloned elsewhere, use that checkout path. Review changes before executing an updated script. Pulling Git changes does not update OCI images, modify installed systemd units or restart services. Do not keep actual credentials, host-local configuration or backups in the checkout.
+
 ## Current commands
 
 | Application | Installation | Updates |
@@ -13,7 +32,7 @@ Deployment and operator-controlled lifecycle of applications on the NAS-USB VM, 
 For a **new** NAS Services instance, review the script then run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/massimilianonardi-ai/nas-usb-deploy/main/nas-services/install | sh
+./nas-services/install
 ```
 
 The installer refuses existing containers and service files. Do not run it to update or adopt a working instance. The existing optional systemd unit is imported unchanged and starts the existing container; it is not an image-recreation mechanism.
@@ -23,7 +42,7 @@ The installer refuses existing containers and service files. Do not run it to up
 Review [tools/status](tools/status), then run it from an interactive terminal on NAS-USB:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/massimilianonardi-ai/nas-usb-deploy/main/tools/status | sh
+./tools/status
 ```
 
 The command accepts no arguments. It reports host identity, containers and image digests, selected mount and numeric identity information, named volumes, systemd lifecycle and NAS-USB mount state. It does not install, stop, start, recreate or update containers, write to the NAS or dump container environment variables, passwords or full service definitions. Inspect the output for site-specific paths and identifiers before sharing it. This is an operator diagnostic, not an automated functional test.
