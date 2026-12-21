@@ -1,0 +1,18 @@
+[Unit]
+Description=NAS Services system container
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/var/lib/containers/storage
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/podman start --attach --sig-proxy=false nas-services
+ExecStop=/usr/bin/podman stop --ignore --time=120 nas-services
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=150s
+KillMode=process
+Delegate=yes
+
+[Install]
+WantedBy=multi-user.target
