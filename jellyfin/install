@@ -5,15 +5,17 @@ main()
 {
     image=ghcr.io/jellyfin/jellyfin@sha256:7da5184caa38c553f219f6772476540081f392a68049e2b68c923f6daf877f8e
     expected_id=995797bf87597b4247190e0034827f7887b34e75a4f603374591eab4f44172cb
+    name=jellyfin
     service=/etc/systemd/system/jellyfin.service
 
     [ "$#" -eq 0 ] || _fail 1 'Usage: ./jellyfin/install (no arguments).'
     case "$0" in
-        */*) dir=${0%/*} ;;
-        *) dir=. ;;
+        */*) unit_path=${0%/*}/jellyfin.service ;;
+        *) unit_path=./jellyfin.service ;;
     esac
-    [ -x "$dir/adopt" ] || _fail 2 'Local adopt command is missing or not executable.'
-    [ -s "$dir/jellyfin.service" ] || _fail 3 'Local Jellyfin unit is missing or empty.'
+    [ -f "$unit_path" ] || _fail 3 "Local systemd unit not found: $unit_path"
+    unit=$(cat -- "$unit_path") || _fail 33 "Cannot read local systemd unit: $unit_path"
+    [ -n "$unit" ] || _fail 34 "Local systemd unit is empty: $unit_path"
     ( : </dev/tty >/dev/tty ) 2>/dev/null || _fail 4 'An interactive terminal is required.'
     uid=$(id -u) || _fail 5 'Cannot determine host user ID.'
     gid=$(id -g) || _fail 6 'Cannot determine host group ID.'
@@ -65,11 +67,11 @@ main()
     printf 'Image: %s\nUser: %s:%s\nMedia: %s -> /srv/nas (ro,rbind,rslave)\n' "$image" "$uid" "$gid" "$nas_dir"
     printf '%s\n' 'Create new named config/cache volumes and publish TCP 8096, UDP 7359 on the host.'
     printf '%s\n' 'Restrict these ports to trusted clients. Do not configure real media until mount safety and scan policy are checked.'
-    printf 'Create the new Jellyfin instance? [y/N] ' >/dev/tty
+    printf 'Install Jellyfin and enable automatic startup at boot? [y/N] ' >/dev/tty
     IFS= read -r answer </dev/tty || _fail 25 'No confirmation received.'
     case "$answer" in
         y|Y|yes|YES|s|S|si|SI|sì|SÌ) ;;
-        *) printf '%s\n' 'Installation cancelled.'; return 0 ;;
+        *) _fail 35 'Installation cancelled.' ;;
     esac
 
     sudo podman pull "$image" || _fail 26 'Pinned Jellyfin image pull failed.'
@@ -78,7 +80,7 @@ main()
     [ "${image_id#sha256:}" = "$expected_id" ] ||
         _fail 28 "Image ID differs from the accepted reference VM: $image_id"
     sudo podman create \
-        --name jellyfin \
+        --name "$name" \
         --pull=never \
         --user "$uid:$gid" \
         --network=bridge \
@@ -90,14 +92,48 @@ main()
         -v "$nas_dir:/srv/nas:ro,rbind,rslave" \
         "$image" || _fail 29 'Container creation failed.'
 
-    # Reuse the existing lifecycle command; the new container is stopped.
-    "$dir/adopt" || _fail 30 'Lifecycle setup failed; inspect the retained container and unit.'
+    printf '%s\n' 'Installing and starting jellyfin.service.'
+    printf '%s\n' "$unit" | sudo sh -c 'umask 022; set -C; cat > "$1"' sh "$service" ||
+        _fail 36 'Cannot install the unit without overwriting an existing file.'
+    sudo systemctl daemon-reload || _fail 37 'systemd daemon-reload failed.'
+    sudo systemctl start jellyfin.service || _start_fail 30 'Service startup failed.'
+    pid=$(sudo systemctl show -p MainPID --value jellyfin.service) ||
+        _start_fail 38 'Cannot inspect service main PID.'
+    case "$pid" in
+        ''|0|*[!0123456789]*) _start_fail 39 "Invalid service main PID: $pid" ;;
+    esac
+    printf '%s\n' 'Checking initial service stability for 10 seconds.'
+    sleep 10 || _start_fail 40 'Stability observation interrupted.'
     sudo systemctl is-active --quiet jellyfin.service ||
-        _fail 31 'Lifecycle setup was not completed; run adopt on the retained instance.'
+        _start_fail 31 'Service is not active.'
+    current_pid=$(sudo systemctl show -p MainPID --value jellyfin.service) ||
+        _start_fail 41 'Cannot inspect service main PID after startup.'
+    [ "$pid" = "$current_pid" ] ||
+        _start_fail 42 'Service process changed during startup.'
+    restarts=$(sudo systemctl show -p NRestarts --value jellyfin.service) ||
+        _start_fail 43 'Cannot inspect service restart counter.'
+    [ "$restarts" = 0 ] ||
+        _start_fail 44 "Unexpected service restart count: $restarts"
+    running=$(sudo podman container inspect --format '{{.State.Running}}' "$name") ||
+        _start_fail 45 'Cannot inspect container running state.'
+    [ "$running" = true ] || _start_fail 46 'Container is not running.'
+
+    sudo systemctl enable jellyfin.service ||
+        _start_fail 32 'Cannot enable the service for boot.'
     sudo systemctl is-enabled --quiet jellyfin.service ||
-        _fail 32 'Jellyfin is not enabled for boot.'
+        _start_fail 47 'The service is not enabled for boot.'
+
     printf '%s\n' 'Open http://NAS-host:8096 and complete the initial Jellyfin setup in the web UI.'
     printf '%s\n' 'Set safe scan/cleanup policy before adding removable-media libraries.'
+}
+
+_start_fail()
+{
+    failure_code=$1
+    shift
+    sudo systemctl disable --now jellyfin.service ||
+        printf '%s\n' 'Could not stop and disable the service; inspect it before retrying.' >&2
+    _fail "$failure_code" "$@"
 }
 
 _fail()

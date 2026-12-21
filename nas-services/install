@@ -11,7 +11,7 @@ main()
     [ "$#" -eq 0 ] || _fail 1 'Usage: ./nas-services/install (no arguments).'
     ( : </dev/tty >/dev/tty ) 2>/dev/null || _fail 2 'An interactive terminal is required.'
     command -v podman >/dev/null 2>&1 || _fail 3 'Install native Ubuntu Podman first.'
-    command -v systemd-run >/dev/null 2>&1 || _fail 4 'Host systemd-run is required.'
+    command -v systemctl >/dev/null 2>&1 || _fail 4 'Host systemctl is required.'
     command -v sudo >/dev/null 2>&1 || _fail 5 'Host sudo is required.'
     sudo -v </dev/tty || _fail 6 'Host sudo authentication failed.'
     sudo podman container exists "$name" </dev/null
@@ -49,25 +49,19 @@ main()
     printf 'NAS directory: %s -> /srv/nas (rw,rbind,rslave)\n' "$nas_dir"
     printf '%s\n' 'Use only the intended data directory; existing host permissions and read-only mounts must be preserved. Validate absent-media safety before real data writes.'
 
-    while :; do
-        printf 'Create the optional systemd service for automatic startup at boot? [y/N] ' >/dev/tty
-        IFS= read -r answer </dev/tty || _fail 14 'No service preference provided.'
-        case "$answer" in
-            y|Y|yes|YES|s|S|si|SI|sì|SÌ) enable_service=yes; break ;;
-            ''|n|N|no|NO) enable_service=no; break ;;
-        esac
-    done
-
-    if [ "$enable_service" = yes ]; then
-        # Use the unit next to this script in the same local checkout.
-        case "$0" in
-            */*) unit_path=${0%/*}/nas-services.service ;;
-            *) unit_path=./nas-services.service ;;
-        esac
-        [ -f "$unit_path" ] || _fail 37 "Local systemd unit not found: $unit_path"
-        unit=$(cat -- "$unit_path") || _fail 38 "Cannot read local systemd unit: $unit_path"
-        [ -n "$unit" ] || _fail 39 "Local systemd unit is empty: $unit_path"
-    fi
+    case "$0" in
+        */*) unit_path=${0%/*}/nas-services.service ;;
+        *) unit_path=./nas-services.service ;;
+    esac
+    [ -f "$unit_path" ] || _fail 37 "Local systemd unit not found: $unit_path"
+    unit=$(cat -- "$unit_path") || _fail 38 "Cannot read local systemd unit: $unit_path"
+    [ -n "$unit" ] || _fail 39 "Local systemd unit is empty: $unit_path"
+    printf 'Install NAS Services and enable automatic startup at boot? [y/N] ' >/dev/tty
+    IFS= read -r answer </dev/tty || _fail 14 'No confirmation received.'
+    case "$answer" in
+        y|Y|yes|YES|s|S|si|SI|sì|SÌ) ;;
+        *) _fail 40 'Installation cancelled.' ;;
+    esac
 
     printf '%s\n' "Pulling $image"
     if ! sudo podman pull "$image" </dev/null; then
@@ -93,13 +87,31 @@ main()
         -p 445:445 \
         "$image" </dev/null || _fail 21 'Container creation failed.'
 
-    printf '%s\n' 'Starting via host systemd to avoid inheriting the SSH loginuid.'
-    sudo systemd-run \
-        --unit="nas-services-start-$$" \
-        --property=Type=oneshot \
-        --property=KillMode=process \
-        --wait --collect \
-        /usr/bin/podman start "$name" </dev/null || _fail 22 'Container startup failed; inspect Podman output.'
+    printf '%s\n' 'Installing and starting nas-services.service.'
+    printf '%s\n' "$unit" | sudo sh -c 'umask 022; set -C; cat > "$1"' sh "$service" ||
+        _fail 26 'Cannot install the unit without overwriting an existing file.'
+    sudo systemctl daemon-reload || _fail 27 'systemd daemon-reload failed.'
+    sudo systemctl start nas-services.service || _start_fail 22 'Service startup failed.'
+    pid=$(sudo systemctl show -p MainPID --value nas-services.service) ||
+        _start_fail 41 'Cannot inspect service main PID.'
+    case "$pid" in
+        ''|0|*[!0123456789]*) _start_fail 42 "Invalid service main PID: $pid" ;;
+    esac
+    printf '%s\n' 'Checking initial service stability for 10 seconds.'
+    sleep 10 || _start_fail 43 'Stability observation interrupted.'
+    sudo systemctl is-active --quiet nas-services.service ||
+        _start_fail 44 'Service is not active.'
+    current_pid=$(sudo systemctl show -p MainPID --value nas-services.service) ||
+        _start_fail 45 'Cannot inspect service main PID after startup.'
+    [ "$pid" = "$current_pid" ] ||
+        _start_fail 46 'Service process changed during startup.'
+    restarts=$(sudo systemctl show -p NRestarts --value nas-services.service) ||
+        _start_fail 47 'Cannot inspect service restart counter.'
+    [ "$restarts" = 0 ] ||
+        _start_fail 48 "Unexpected service restart count: $restarts"
+    running=$(sudo podman container inspect --format '{{.State.Running}}' "$name") ||
+        _start_fail 49 'Cannot inspect container running state.'
+    [ "$running" = true ] || _start_fail 50 'Container is not running.'
 
     # Only the container's own account database is modified.
     printf 'Administrator username inside the container: ' >/dev/tty
@@ -118,15 +130,10 @@ main()
     sudo podman exec -it "$name" passwd -- "$admin" </dev/tty >/dev/tty 2>&1 ||
         _fail 25 "Password setup failed for $admin. The account may remain locked."
 
-    if [ "$enable_service" = yes ]; then
-        printf '%s\n' 'Installing only the requested lifecycle unit.'
-        printf '%s\n' "$unit" | sudo sh -c 'umask 022; set -C; cat > "$1"' sh "$service" ||
-            _fail 26 'Cannot create the systemd unit without overwriting an existing file.'
-        sudo systemctl daemon-reload </dev/null || _fail 27 'systemd daemon-reload failed.'
-        sudo podman stop "$name" </dev/null || _fail 28 'Cannot stop the container before systemd takes ownership.'
-        sudo systemctl enable --now nas-services.service </dev/null ||
-            _fail 29 'Cannot enable and start nas-services.service.'
-    fi
+    sudo systemctl enable nas-services.service ||
+        _start_fail 29 'Cannot enable the service for boot.'
+    sudo systemctl is-enabled --quiet nas-services.service ||
+        _start_fail 51 'The service is not enabled for boot.'
 
     printf '\n%s\n' 'NAS Services created and started.'
     printf 'Administrator: %s\n' "$admin"
@@ -135,9 +142,18 @@ main()
     printf '%s\n' 'SMB:     smb://<NAS-host>/<share>'
     printf '%s\n' 'Replace <NAS-host> with the host address or DNS name.'
     printf '%s\n' 'Enable Administrative access in Cockpit. Restrict network access to trusted clients; do not expose these ports to the Internet.'
-    printf '%s\n' "Automatic startup: $enable_service"
+    printf '%s\n' 'Automatic startup: yes'
     printf 'NAS directory: %s -> /srv/nas\n' "$nas_dir"
     printf '%s\n' 'Samba passwords are provisioned separately. Verify storage readiness and access permissions before sharing real data.'
+}
+
+_start_fail()
+{
+    failure_code=$1
+    shift
+    sudo systemctl disable --now nas-services.service ||
+        printf '%s\n' 'Could not stop and disable the service; inspect it before retrying.' >&2
+    _fail "$failure_code" "$@"
 }
 
 _fail()

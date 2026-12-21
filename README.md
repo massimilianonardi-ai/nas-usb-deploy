@@ -26,34 +26,27 @@ If cloned elsewhere, use that checkout path. Review changes before executing an 
 | Application | Installation | Updates |
 | --- | --- | --- |
 | NAS Services | [install](nas-services/install), [operational reference](nas-services/README.md) | Pending safe state migration |
-| Jellyfin | [install](jellyfin/install), [adopt existing instance](jellyfin/adopt), [operational reference](jellyfin/README.md) | Pending |
+| Jellyfin | [install](jellyfin/install), [operational reference](jellyfin/README.md) | Pending |
 | Paperless-ngx | Not installed; stack and storage design pending | Pending |
 
-For a **new** NAS Services instance, review the script then run:
+## Installation on a clean VM
 
 ```sh
 ./nas-services/install
-```
-
-The installer refuses existing containers and service files. Do not run it to update or adopt a working instance. The optional systemd unit starts the existing container and orders NAS Services after NAS-USB. It is not an image-recreation mechanism.
-
-## Install Jellyfin on a clean VM
-
-```sh
 ./jellyfin/install
 ```
 
-The installer pins the reference image and verifies the local image ID, creates a new container and dedicated config/cache volumes, then delegates systemd startup to the existing adopt command. It refuses existing container, volumes or service. For a VM rollback and clean deployment, follow [Clean deployment](clean-deployment.md).
+Both installers use the same sequence: pull the pinned image, create a stopped container, install the permanent systemd unit, start through systemd, complete application-specific setup and enable boot. They refuse existing containers and service files; Jellyfin also refuses existing config/cache volumes. No special migration or transient startup command is needed. See [Clean deployment](clean-deployment.md) for rollback preparation.
 
-## Adopt the existing Jellyfin container
-
-Read [Jellyfin deployment](jellyfin/README.md), especially the removable-media scan precautions, then run:
+## Normal operation on an installed VM
 
 ```sh
-./jellyfin/adopt
+sudo systemctl start nas-services.service jellyfin.service
+sudo systemctl stop nas-services.service jellyfin.service
+sudo systemctl restart nas-services.service jellyfin.service
 ```
 
-This installs or reuses the host lifecycle unit, stops the existing container if running, and starts it under systemd. It enables boot only after an initial stability check. Expect a brief interruption; it does not reinstall or update Jellyfin.
+The service units start and stop existing containers. No install script is involved during normal startup, shutdown or restart. Both are ordered after nas-usb.service when in the same transaction. Stop consumers before independently stopping NAS-USB.
 
 ## Read-only inventory of an existing VM
 

@@ -5,7 +5,7 @@ This is an operator procedure, not an automated VM rollback. Use a powered-off s
 ## Before rollback
 
 - Stop NAS Services and Jellyfin before stopping NAS-USB. Verify that there are no remaining mounts under /srv/nas and inspect the NAS-USB journal for cleanup errors. Do not force/lazy unmount or power off with busy disks. Complete normal VM shutdown before restoring the selected snapshot; do not power-cycle the hub while the VM is running.
-- The current Jellyfin adoption was validated on the existing instance. The fresh installer and revised NAS Services unit have not yet been validated on a clean VM. Keep a recoverable snapshot/backup if the current setup needs to be retained.
+- The previous clean application installation was verified on the reference VM. The simplified direct systemd installation paths need a new clean-baseline run when practical. Keep a recoverable snapshot/backup if the current setup needs to be retained.
 
 ## After rollback
 
@@ -25,7 +25,7 @@ Otherwise use the existing checkout and git pull --ff-only. Review and run ./too
 ./nas-services/install && ./jellyfin/install
 ```
 
-Choose the intended existing NAS directory (normally /srv/nas), enable the optional NAS Services systemd unit (answer y), create its administrator interactively, and complete both Jellyfin installer/adoption prompts. Do not run these commands against an existing application. If a command fails, stop and inspect before continuing. GHCR NAS Services may require authorized read:packages login; never paste credentials into logs. Complete Jellyfin setup in the UI and disable unsafe removable-media scan/cleanup triggers before adding real libraries.
+Choose the intended existing NAS directory (normally /srv/nas), confirm each installation once, and create the NAS Services administrator interactively. Both installers install and enable their ordinary permanent systemd service. Do not run these commands against an existing application. If a command fails, stop and inspect before continuing. GHCR NAS Services may require authorized read:packages login; never paste credentials into logs. Complete Jellyfin setup in the UI and disable unsafe removable-media scan/cleanup triggers before adding real libraries.
 
 ## Acceptance
 
