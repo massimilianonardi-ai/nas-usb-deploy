@@ -1,0 +1,112 @@
+#!/bin/sh
+# Fresh Jellyfin deployment. Never replace an existing container or volume.
+
+main()
+{
+    image=ghcr.io/jellyfin/jellyfin@sha256:7da5184caa38c553f219f6772476540081f392a68049e2b68c923f6daf877f8e
+    expected_id=995797bf87597b4247190e0034827f7887b34e75a4f603374591eab4f44172cb
+    service=/etc/systemd/system/jellyfin.service
+
+    [ "$#" -eq 0 ] || _fail 1 'Usage: ./jellyfin/install (no arguments).'
+    case "$0" in
+        */*) dir=${0%/*} ;;
+        *) dir=. ;;
+    esac
+    [ -x "$dir/adopt" ] || _fail 2 'Local adopt command is missing or not executable.'
+    [ -s "$dir/jellyfin.service" ] || _fail 3 'Local Jellyfin unit is missing or empty.'
+    ( : </dev/tty >/dev/tty ) 2>/dev/null || _fail 4 'An interactive terminal is required.'
+    uid=$(id -u) || _fail 5 'Cannot determine host user ID.'
+    gid=$(id -g) || _fail 6 'Cannot determine host group ID.'
+    [ "$uid" != 0 ] || _fail 7 'Run as the intended non-root administrative user, not sudo.'
+    command -v sudo >/dev/null 2>&1 || _fail 8 'Host sudo is required.'
+    command -v podman >/dev/null 2>&1 || _fail 9 'Install native Ubuntu Podman first.'
+    command -v systemctl >/dev/null 2>&1 || _fail 10 'Host systemctl is required.'
+    sudo -v </dev/tty || _fail 11 'Host sudo authentication failed.'
+    sudo podman container exists jellyfin
+    case $? in
+        0) _fail 12 'Jellyfin container already exists; use the existing instance.' ;;
+        1) ;;
+        *) _fail 13 'Cannot inspect Podman container storage.' ;;
+    esac
+    if sudo test -e "$service" || sudo test -L "$service"; then
+        _fail 14 'Jellyfin service file already exists.'
+    fi
+    if sudo systemctl cat jellyfin.service >/dev/null 2>&1; then
+        _fail 15 'A Jellyfin service is already registered.'
+    fi
+    for volume in jellyfin-config jellyfin-cache; do
+        sudo podman volume exists "$volume"
+        case $? in
+            0) _fail 16 "Volume already exists: $volume. Preserve it; fresh installation refuses existing state." ;;
+            1) ;;
+            *) _fail 17 "Cannot inspect volume: $volume" ;;
+        esac
+    done
+
+    printf 'Host NAS directory to map to /srv/nas inside Jellyfin [/srv/nas]: ' >/dev/tty
+    IFS= read -r nas_dir </dev/tty || _fail 18 'No NAS directory selection provided.'
+    nas_dir=${nas_dir:-/srv/nas}
+    case "$nas_dir" in
+        /*) ;;
+        *) _fail 19 'The host NAS directory must be absolute.' ;;
+    esac
+    nas_dir=$(sudo realpath -e -- "$nas_dir") || _fail 20 'Cannot resolve existing NAS directory.'
+    case "$nas_dir" in
+        /|*:*) _fail 21 'Do not map the host root or a path containing a colon.' ;;
+    esac
+    sudo test -d "$nas_dir" || _fail 22 "Not a directory: $nas_dir"
+    propagation=$(sudo findmnt -n -o PROPAGATION -T "$nas_dir") ||
+        _fail 23 "Cannot inspect mount propagation: $nas_dir"
+    case "$propagation" in
+        *shared*|*slave*) ;;
+        *) _fail 24 "Host NAS mount must be shared or slave: $nas_dir ($propagation)" ;;
+    esac
+
+    printf 'Image: %s\nUser: %s:%s\nMedia: %s -> /srv/nas (ro,rbind,rslave)\n' "$image" "$uid" "$gid" "$nas_dir"
+    printf '%s\n' 'Create new named config/cache volumes and publish TCP 8096, UDP 7359 on the host.'
+    printf '%s\n' 'Restrict these ports to trusted clients. Do not configure real media until mount safety and scan policy are checked.'
+    printf 'Create the new Jellyfin instance? [y/N] ' >/dev/tty
+    IFS= read -r answer </dev/tty || _fail 25 'No confirmation received.'
+    case "$answer" in
+        y|Y|yes|YES|s|S|si|SI|sì|SÌ) ;;
+        *) printf '%s\n' 'Installation cancelled.'; return 0 ;;
+    esac
+
+    sudo podman pull "$image" || _fail 26 'Pinned Jellyfin image pull failed.'
+    image_id=$(sudo podman image inspect --format '{{.Id}}' "$image") ||
+        _fail 27 'Cannot inspect downloaded image ID.'
+    [ "${image_id#sha256:}" = "$expected_id" ] ||
+        _fail 28 "Image ID differs from the accepted reference VM: $image_id"
+    sudo podman create \
+        --name jellyfin \
+        --pull=never \
+        --user "$uid:$gid" \
+        --network=bridge \
+        --tz=local \
+        -p 8096:8096/tcp \
+        -p 7359:7359/udp \
+        -v jellyfin-config:/config:U \
+        -v jellyfin-cache:/cache:U \
+        -v "$nas_dir:/srv/nas:ro,rbind,rslave" \
+        "$image" || _fail 29 'Container creation failed.'
+
+    # Reuse the existing lifecycle command; the new container is stopped.
+    "$dir/adopt" || _fail 30 'Lifecycle setup failed; inspect the retained container and unit.'
+    sudo systemctl is-active --quiet jellyfin.service ||
+        _fail 31 'Lifecycle setup was not completed; run adopt on the retained instance.'
+    sudo systemctl is-enabled --quiet jellyfin.service ||
+        _fail 32 'Jellyfin is not enabled for boot.'
+    printf '%s\n' 'Open http://NAS-host:8096 and complete the initial Jellyfin setup in the web UI.'
+    printf '%s\n' 'Set safe scan/cleanup policy before adding removable-media libraries.'
+}
+
+_fail()
+{
+    code=$1
+    shift
+    printf 'jellyfin install [%s]: %s\n' "$code" "$*" >&2
+    printf '%s\n' 'No automatic deletion is performed; inspect retained state before retrying.' >&2
+    exit "$code"
+}
+
+main "$@"

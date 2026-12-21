@@ -75,7 +75,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now nas-services.service
 ```
 
-The service starts the existing container with its stored bind mount configuration; it does not create or recreate it. The selected source must remain available and propagation-compatible when the service starts. No additional host mount unit or automatic NAS-USB dependency is installed. The container writable layer retains accounts, configuration, certificates and jobs across stop/start and VM reboot, but not container removal or image replacement. No state migration or upgrade mechanism is implemented. Quadlet and explicit production state volumes remain future work.
+The service starts the existing container with its stored bind mount configuration; it does not create or recreate it. The selected source must remain available and propagation-compatible when the service starts. The unit is ordered after nas-usb.service when both participate in a transaction, and therefore stops before it during coordinated shutdown. No additional host mount unit, implicit NAS-USB startup or independent stop propagation is installed. Existing previously installed units are not changed by git pull. The container writable layer retains accounts, configuration, certificates and jobs across stop/start and VM reboot, but not container removal or image replacement. No state migration or upgrade mechanism is implemented. Quadlet and explicit production state volumes remain future work.
 
 ## Initial access
 

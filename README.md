@@ -26,7 +26,7 @@ If cloned elsewhere, use that checkout path. Review changes before executing an 
 | Application | Installation | Updates |
 | --- | --- | --- |
 | NAS Services | [install](nas-services/install), [operational reference](nas-services/README.md) | Pending safe state migration |
-| Jellyfin | [adopt existing instance](jellyfin/adopt), [operational reference](jellyfin/README.md); fresh install pending | Pending |
+| Jellyfin | [install](jellyfin/install), [adopt existing instance](jellyfin/adopt), [operational reference](jellyfin/README.md) | Pending |
 | Paperless-ngx | Not installed; stack and storage design pending | Pending |
 
 For a **new** NAS Services instance, review the script then run:
@@ -35,7 +35,15 @@ For a **new** NAS Services instance, review the script then run:
 ./nas-services/install
 ```
 
-The installer refuses existing containers and service files. Do not run it to update or adopt a working instance. The existing optional systemd unit is imported unchanged and starts the existing container; it is not an image-recreation mechanism.
+The installer refuses existing containers and service files. Do not run it to update or adopt a working instance. The optional systemd unit starts the existing container and orders NAS Services after NAS-USB. It is not an image-recreation mechanism.
+
+## Install Jellyfin on a clean VM
+
+```sh
+./jellyfin/install
+```
+
+The installer pins the reference image and verifies the local image ID, creates a new container and dedicated config/cache volumes, then delegates systemd startup to the existing adopt command. It refuses existing container, volumes or service. For a VM rollback and clean deployment, follow [Clean deployment](clean-deployment.md).
 
 ## Adopt the existing Jellyfin container
 
@@ -61,4 +69,4 @@ The command accepts no arguments. It reports host identity, containers and image
 
 Keep application-specific install/update commands, host unit templates and non-secret configuration examples here. Store actual credentials, host-local configuration, data, and backups outside Git. No additional host package installer, automatic image replacement, or NAS Services automated tests. No changes to the existing VM are required by the repository migration.
 
-The next work is read-only inventory, safe backup and state preservation, adoption of the existing Jellyfin container, and operator-controlled upgrades. Paperless-ngx, the web entrypoint and shared-content model remain separate design workstreams within the [active handoff](https://github.com/massimilianonardi-ai/rumiai-dev/blob/main/handoff/nas-usb-file-services.md).
+The next work is clean deployment validation, safe backup and state preservation, and operator-controlled upgrades. Paperless-ngx, the web entrypoint and shared-content model remain separate design workstreams within the [active handoff](https://github.com/massimilianonardi-ai/rumiai-dev/blob/main/handoff/nas-usb-file-services.md).

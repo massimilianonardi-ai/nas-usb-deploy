@@ -1,7 +1,7 @@
 [Unit]
 Description=NAS Services system container
 Wants=network-online.target
-After=network-online.target
+After=network-online.target nas-usb.service
 RequiresMountsFor=/var/lib/containers/storage
 
 [Service]
