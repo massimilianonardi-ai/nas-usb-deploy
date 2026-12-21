@@ -78,8 +78,18 @@ main()
     fi
     sudo systemctl daemon-reload || _fail 17 'systemd daemon-reload failed; inspect the installed unit.'
     if [ "$existing" = yes ]; then
-        sudo systemctl reset-failed jellyfin.service ||
-            _fail 33 'Cannot reset existing service failure state.'
+        # An inactive unit may have been unloaded by systemd after daemon-reload.
+        # Only a unit that is still failed needs reset-failed.
+        state=$(sudo systemctl show -p ActiveState --value jellyfin.service) ||
+            _fail 47 'Cannot inspect service state after daemon-reload.'
+        case "$state" in
+            inactive) ;;
+            failed)
+                sudo systemctl reset-failed jellyfin.service ||
+                    _fail 33 'Cannot reset existing service failure state.'
+                ;;
+            *) _fail 48 "Service became $state; refusing adoption." ;;
+        esac
     fi
 
     if [ "$running" = true ]; then
