@@ -20,7 +20,7 @@ main()
     sudo podman ps -a --format '{{.Names}} {{.Image}} {{.Status}} {{.Ports}}' ||
         _fail 7 'Cannot list containers.'
 
-    for name in nas-services jellyfin paperless paperless-broker; do
+    for name in nas-services jellyfin paperless paperless-broker paperless-db; do
         sudo podman container exists "$name"
         case $? in
             0) ;;
@@ -43,7 +43,7 @@ main()
     printf '\n=== Systemd lifecycle ===\n'
     systemctl list-unit-files 'nas-usb*' 'nas-services*' 'jellyfin*' 'paperless*' --no-pager ||
         _fail 13 'Cannot list service unit files.'
-    for unit in nas-usb.service nas-services.service jellyfin.service paperless.service paperless-broker.service; do
+    for unit in nas-usb.service nas-services.service jellyfin.service paperless.service paperless-broker.service paperless-db.service; do
         printf '\n--- %s ---\n' "$unit"
         systemctl show "$unit" --no-pager \
             -p LoadState -p ActiveState -p SubState -p UnitFileState \

@@ -19,20 +19,20 @@ git clone https://github.com/massimilianonardi-ai/nas-usb-deploy.git
 cd nas-usb-deploy
 ```
 
-Otherwise use the existing checkout and git pull --ff-only. Review and run ./tools/status before proceeding. On a clean application baseline (no existing containers, corresponding units, or dedicated application volumes, Paperless network and secret):
+Otherwise use the existing checkout and git pull --ff-only. Review and run ./tools/status before proceeding. On a clean application baseline (no existing containers, corresponding units, or dedicated application volumes, Paperless network and secrets):
 
 ```sh
 ./nas-services/install && ./jellyfin/install && ./paperless/install
 ```
 
-Choose the intended existing NAS directory (normally /srv/nas), confirm each installation once, and create the NAS Services administrator interactively. All installers install and enable their ordinary permanent systemd service; Paperless pulls a private broker dependency. Do not run these commands against an existing application. If a command fails, stop and inspect before continuing. GHCR NAS Services may require authorized read:packages login; never paste credentials into logs. Complete Jellyfin setup in the UI and disable unsafe removable-media scan/cleanup triggers before adding real libraries. Create the Paperless administrator in its UI; use disposable documents only until independent backup/restore is validated.
+Choose the intended existing NAS directory (normally /srv/nas), confirm each installation once, and create the NAS Services administrator interactively. All installers install and enable their ordinary permanent systemd service; Paperless pulls private broker and PostgreSQL dependencies. Do not run these commands against an existing application. If a command fails, stop and inspect before continuing. GHCR NAS Services may require authorized read:packages login; never paste credentials into logs. Complete Jellyfin setup in the UI and disable unsafe removable-media scan/cleanup triggers before adding real libraries. Create the Paperless administrator in its UI; use disposable documents only until independent backup/restore is validated.
 
 ## Acceptance
 
 ```sh
 ./tools/status
-systemctl status nas-usb.service nas-services.service jellyfin.service paperless.service paperless-broker.service --no-pager
+systemctl status nas-usb.service nas-services.service jellyfin.service paperless.service paperless-broker.service paperless-db.service --no-pager
 sudo podman ps
 ```
 
-Check Cockpit and Webmin, SMB access, Jellyfin UI and healthy status, Paperless login, broker and disposable-document OCR/search. Use disposable files/media first. Confirm no writes to absent-volume fallback directories, effective RO/RW and propagation of nested and newly mounted disks, and orderly stop/start before VM reboot/shutdown validation. All three application units order after NAS-USB only when participating in the same transaction; manually stop consumers before independent NAS-USB stop. No forced shutdown. Controlled updates, durable application state migration and backup/restore remain separate work; a clean trial deployment is not evidence that these work.
+Check Cockpit and Webmin, SMB access, Jellyfin UI and healthy status, Paperless login, database/broker and disposable-document OCR/search. Use disposable files/media first. Confirm no writes to absent-volume fallback directories, effective RO/RW and propagation of nested and newly mounted disks, and orderly stop/start before VM reboot/shutdown validation. All three application units order after NAS-USB only when participating in the same transaction; manually stop consumers before independent NAS-USB stop. No forced shutdown. Controlled updates, durable application state migration and backup/restore remain separate work; a clean trial deployment is not evidence that these work.

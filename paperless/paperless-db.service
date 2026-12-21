@@ -1,0 +1,17 @@
+[Unit]
+Description=Paperless-ngx PostgreSQL database
+Wants=network-online.target
+After=network-online.target
+PartOf=paperless.service
+RequiresMountsFor=/var/lib/containers/storage
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/podman start --attach --sig-proxy=false paperless-db
+ExecStop=/usr/bin/podman stop --ignore --time=120 paperless-db
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=150s
+KillMode=process
+Delegate=yes
+

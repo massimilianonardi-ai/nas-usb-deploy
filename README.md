@@ -37,7 +37,7 @@ If cloned elsewhere, use that checkout path. Review changes before executing an 
 ./paperless/install
 ```
 
-All installers use the same model: pull selected versioned images, create stopped containers, install permanent systemd units, start through systemd and enable boot after initial checks. They refuse existing state. Paperless uses a private Valkey broker and local SQLite; only paperless.service is operated/enabled. No special migration or transient startup command is needed. See [Clean deployment](clean-deployment.md) for rollback preparation.
+All installers use the same model: pull selected versioned images, create stopped containers, install permanent systemd units, start through systemd and enable boot after initial checks. They refuse existing state. Paperless uses dedicated Valkey and PostgreSQL containers; only paperless.service is operated/enabled. No special migration or transient startup command is needed. See [Clean deployment](clean-deployment.md) for rollback preparation.
 
 ## Normal operation on an installed VM
 

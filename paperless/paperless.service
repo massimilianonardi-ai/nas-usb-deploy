@@ -1,8 +1,8 @@
 [Unit]
 Description=Paperless-ngx container
 Wants=network-online.target
-Requires=paperless-broker.service
-After=network-online.target nas-usb.service paperless-broker.service
+Requires=paperless-broker.service paperless-db.service
+After=network-online.target nas-usb.service paperless-broker.service paperless-db.service
 RequiresMountsFor=/var/lib/containers/storage
 
 [Service]
