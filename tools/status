@@ -1,0 +1,80 @@
+#!/bin/sh
+# Read-only inventory of the current NAS-USB deployment.
+
+main()
+{
+    [ "$#" -eq 0 ] || _fail 1 'Usage: sh status (no arguments).'
+    command -v sudo >/dev/null 2>&1 || _fail 2 'sudo is required.'
+    command -v podman >/dev/null 2>&1 || _fail 3 'Podman is required.'
+    command -v systemctl >/dev/null 2>&1 || _fail 4 'systemd is required.'
+    command -v findmnt >/dev/null 2>&1 || _fail 5 'findmnt is required.'
+    sudo -v </dev/tty || _fail 6 'Host sudo authentication failed.'
+
+    printf '\n=== Host ===\n'
+    hostname
+    cat /etc/os-release
+    podman --version
+    id
+
+    printf '\n=== Containers ===\n'
+    sudo podman ps -a --format '{{.Names}} {{.Image}} {{.Status}} {{.Ports}}' ||
+        _fail 7 'Cannot list containers.'
+
+    for name in nas-services jellyfin; do
+        sudo podman container exists "$name"
+        case $? in
+            0) ;;
+            1) printf '\nContainer %s is absent.\n' "$name"; continue ;;
+            *) _fail 8 "Cannot determine whether container $name exists." ;;
+        esac
+
+        printf '\n=== %s ===\n' "$name"
+        sudo podman inspect --format '{{.Name}} {{.ImageName}} {{.Image}} {{.Config.User}} {{json .Mounts}}' "$name" ||
+            _fail 9 "Cannot inspect container $name."
+        image_id=$(sudo podman inspect --format '{{.Image}}' "$name") ||
+            _fail 10 "Cannot resolve image ID for $name."
+        sudo podman image inspect --format '{{json .RepoDigests}}' "$image_id" ||
+            _fail 11 "Cannot inspect image digests for $name."
+    done
+
+    printf '\n=== Podman volumes ===\n'
+    sudo podman volume ls || _fail 12 'Cannot list Podman volumes.'
+
+    printf '\n=== Systemd lifecycle ===\n'
+    systemctl list-unit-files 'nas-usb*' 'nas-services*' 'jellyfin*' 'paperless*' --no-pager ||
+        _fail 13 'Cannot list service unit files.'
+    for unit in nas-usb.service nas-services.service jellyfin.service; do
+        printf '\n--- %s ---\n' "$unit"
+        systemctl show "$unit" --no-pager \
+            -p LoadState -p ActiveState -p SubState -p UnitFileState \
+            -p FragmentPath -p DropInPaths -p After -p Before ||
+            _fail 14 "Cannot inspect systemd unit $unit."
+    done
+
+    printf '\n=== NAS-USB mount state ===\n'
+    if command -v nas-usb >/dev/null 2>&1; then
+        sudo nas-usb status || _fail 15 'Cannot retrieve NAS-USB status.'
+    else
+        printf '%s\n' 'nas-usb command is not in PATH.'
+    fi
+
+    if [ -d /srv/nas ]; then
+        sudo findmnt -o TARGET,SOURCE,FSTYPE,OPTIONS,PROPAGATION -T /srv/nas ||
+            _fail 16 'Cannot inspect filesystem containing /srv/nas.'
+        mounts=$(sudo findmnt -rn -o TARGET,SOURCE,FSTYPE,OPTIONS,PROPAGATION) ||
+            _fail 17 'Cannot list host mounts.'
+        printf '%s\n' "$mounts" | awk '$1 == "/srv/nas" || index($1, "/srv/nas/") == 1'
+    else
+        printf '%s\n' '/srv/nas is absent.'
+    fi
+}
+
+_fail()
+{
+    code=$1
+    shift
+    printf 'nas-usb status [%s]: %s\n' "$code" "$*" >&2
+    exit "$code"
+}
+
+main "$@"
