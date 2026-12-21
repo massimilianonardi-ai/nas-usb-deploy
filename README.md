@@ -45,7 +45,7 @@ Read [Jellyfin deployment](jellyfin/README.md), especially the removable-media s
 ./jellyfin/adopt
 ```
 
-This installs only the host lifecycle unit and attaches systemd to the running container. It does not reinstall or update Jellyfin.
+This installs or reuses the host lifecycle unit, stops the existing container if running, and starts it under systemd. It enables boot only after an initial stability check. Expect a brief interruption; it does not reinstall or update Jellyfin.
 
 ## Read-only inventory of an existing VM
 

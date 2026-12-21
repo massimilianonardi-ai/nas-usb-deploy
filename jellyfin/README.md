@@ -4,7 +4,7 @@ The current VM already has a working rootful upstream OCI container named jellyf
 
 ## Adopt an existing instance
 
-Before enabling boot, inspect Dashboard > Scheduled Tasks and remove automatic triggers for Clean up collections and playlists and Scan Library that can run with disks absent. Disable real-time library monitoring for intermittently mounted paths if it causes unsafe scans; run scans manually only when the intended media is mounted. See [Jellyfin tasks](https://jellyfin.org/docs/general/server/tasks/). The script does not change application settings or verify these conditions automatically.
+Before restarting or enabling boot, inspect Dashboard > Scheduled Tasks and remove automatic triggers for Clean up collections and playlists and Scan Library that can run with disks absent. Disable real-time library monitoring for intermittently mounted paths if it causes unsafe scans; run scans manually only when the intended media is mounted. See [Jellyfin tasks](https://jellyfin.org/docs/general/server/tasks/). The script does not change application settings or verify these conditions automatically.
 
 From the local checkout root:
 
@@ -12,7 +12,11 @@ From the local checkout root:
 ./jellyfin/adopt
 ```
 
-No arguments. Requires interactive sudo, an already running container named jellyfin, no existing jellyfin.service and no competing container restart policy. Review the local unit and confirm the prompt. The command copies only the local unit to /etc/systemd/system without overwriting an existing file, reloads systemd and enables/starts the unit. Podman start --attach attaches to an already running container (see [Podman start](https://docs.podman.io/en/v5.7.0/markdown/podman-start.1.html)); no deliberate stop, image pull, container replacement or volume operation is performed. Systemd owns restart-on-failure thereafter. A failed operation may leave the unit installed; inspect it rather than rerunning or deleting the container.
+No arguments. Requires interactive sudo, an existing container named jellyfin, no competing restart policy and no foreign service or overrides. The existing unit may be reused only when it is a regular file identical to the checkout, registered at the expected path, inactive or failed, disabled and without drop-ins. Review the unit and confirm the prompt.
+
+The previous attempt to attach to a running container failed on the reference VM (Podman 5.7.0 / crun start, missing exec.fifo, exit 125). Adoption now performs an orderly stop if running, confirms stopped state, then starts the same container under systemd. Expect a short service interruption. No image pull, recreation or volume operation is performed. It checks active/running state, unchanged main PID, zero automatic restarts and container running state after a ten-second observation; only then enables boot. This is an initial stability check, not an application readiness or reboot test. If startup verification fails, the script attempts to stop and disable the unit and preserves the container, volumes and unit for diagnosis.
+
+For recovery from the earlier failed adoption, ensure the unit is stopped and disabled (sudo systemctl disable --now jellyfin.service), then run the updated adopt command. No unit removal or replacement is required. If a new attempt fails, inspect the journal and unit state before manually starting the container outside systemd; do not run two lifecycle owners.
 
 The unit is ordered after nas-usb.service when both participate in a transaction, and therefore stops before it during a coordinated shutdown. It does not start NAS-USB implicitly, guarantee media availability or propagate an independent NAS-USB stop to Jellyfin. Integrated shutdown and runtime mount behavior still require manual validation.
 

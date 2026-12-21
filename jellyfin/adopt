@@ -1,5 +1,5 @@
 #!/bin/sh
-# Adopt an existing running Jellyfin container without recreating or restarting it.
+# Adopt an existing Jellyfin container with an orderly stop/start.
 
 main()
 {
@@ -19,16 +19,40 @@ main()
     command -v systemctl >/dev/null 2>&1 || _fail 7 'Host systemctl is required.'
     sudo -v </dev/tty || _fail 8 'Host sudo authentication failed.'
 
-    if sudo test -e "$service" || sudo test -L "$service"; then
-        _fail 9 "Unit already exists: $service"
+    existing=no
+    if sudo test -L "$service"; then
+        _fail 9 "Refusing symbolic link: $service"
     fi
-    if sudo systemctl cat jellyfin.service >/dev/null 2>&1; then
+    if sudo test -e "$service"; then
+        sudo test -f "$service" || _fail 23 "Not a regular unit file: $service"
+        sudo cmp -s -- "$unit_path" "$service" ||
+            _fail 24 'Existing unit differs from checkout; inspect it first.'
+        fragment=$(sudo systemctl show -p FragmentPath --value jellyfin.service) ||
+            _fail 25 'Cannot inspect registered unit path.'
+        [ "$fragment" = "$service" ] || _fail 26 "Unexpected registered unit path: $fragment"
+        state=$(sudo systemctl show -p ActiveState --value jellyfin.service) ||
+            _fail 27 'Cannot inspect existing service state.'
+        case "$state" in
+            inactive|failed) ;;
+            *) _fail 28 "Existing service is $state; stop it first." ;;
+        esac
+        enabled=$(sudo systemctl show -p UnitFileState --value jellyfin.service) ||
+            _fail 29 'Cannot inspect existing unit enablement.'
+        [ "$enabled" = disabled ] || _fail 30 "Existing unit is $enabled; disable it first."
+        existing=yes
+    elif sudo systemctl cat jellyfin.service >/dev/null 2>&1; then
         _fail 10 'A Jellyfin unit is already registered; inspect it first.'
     fi
+    dropins=$(sudo systemctl show -p DropInPaths --value jellyfin.service) ||
+        _fail 31 'Cannot inspect service overrides.'
+    [ -z "$dropins" ] || _fail 32 'Existing service overrides require manual inspection.'
 
     running=$(sudo podman container inspect --format '{{.State.Running}}' "$name") ||
         _fail 11 'Cannot inspect the existing Jellyfin container.'
-    [ "$running" = true ] || _fail 12 'Jellyfin must already be running for adoption.'
+    case "$running" in
+        true|false) ;;
+        *) _fail 12 "Unexpected container running state: $running" ;;
+    esac
     policy=$(sudo podman container inspect --format '{{.HostConfig.RestartPolicy.Name}}' "$name") ||
         _fail 13 'Cannot inspect the container restart policy.'
     case "$policy" in
@@ -37,8 +61,8 @@ main()
     esac
 
     printf '%s\n' 'The existing container and volumes will be retained.'
-    printf '%s\n' 'Systemd will attach to the running container and enable automatic startup at boot.'
-    printf '%s\n' 'Before enabling boot, remove Jellyfin automatic scan/cleanup triggers that are unsafe with absent media.'
+    printf '%s\n' 'The container will be stopped if running, then started under systemd. Expect a brief interruption.'
+    printf '%s\n' 'Before restarting, remove Jellyfin automatic scan/cleanup triggers that are unsafe with absent media.'
     printf 'Proceed with adoption? [y/N] ' >/dev/tty
     IFS= read -r answer </dev/tty || _fail 15 'No confirmation received.'
     case "$answer" in
@@ -46,20 +70,68 @@ main()
         *) printf '%s\n' 'Adoption cancelled. No unit installed.'; return 0 ;;
     esac
 
-    printf '%s\n' "$unit" | sudo sh -c 'umask 022; set -C; cat > "$1"' sh "$service" ||
-        _fail 16 "Cannot create unit without overwriting: $service"
+    if [ "$existing" = no ]; then
+        printf '%s\n' "$unit" | sudo sh -c 'umask 022; set -C; cat > "$1"' sh "$service" ||
+            _fail 16 "Cannot create unit without overwriting: $service"
+    else
+        printf '%s\n' 'Reusing identical, disabled unit from the previous attempt.'
+    fi
     sudo systemctl daemon-reload || _fail 17 'systemd daemon-reload failed; inspect the installed unit.'
-    sudo systemctl enable --now jellyfin.service ||
-        _fail 18 'Cannot enable and start the unit; inspect systemd and the existing container.'
-    sudo systemctl is-active --quiet jellyfin.service ||
-        _fail 19 'The unit is not active after startup.'
+    if [ "$existing" = yes ]; then
+        sudo systemctl reset-failed jellyfin.service ||
+            _fail 33 'Cannot reset existing service failure state.'
+    fi
+
+    if [ "$running" = true ]; then
+        sudo podman stop --time=120 "$name" ||
+            _fail 34 'Cannot stop the existing Jellyfin container.'
+    fi
     running=$(sudo podman container inspect --format '{{.State.Running}}' "$name") ||
-        _fail 20 'Cannot inspect Jellyfin after adoption.'
-    [ "$running" = true ] || _fail 21 'Jellyfin is not running after adoption.'
+        _fail 35 'Cannot inspect Jellyfin after stop.'
+    [ "$running" = false ] || _fail 36 'Jellyfin is still running; refusing to start it again.'
+
+    sudo systemctl start jellyfin.service ||
+        _start_fail 18 'Cannot start Jellyfin under systemd.'
+    pid=$(sudo systemctl show -p MainPID --value jellyfin.service) ||
+        _start_fail 37 'Cannot inspect systemd main PID.'
+    case "$pid" in
+        ''|0|*[!0123456789]*) _start_fail 38 "Invalid systemd main PID: $pid" ;;
+    esac
+
+    # Type=exec only establishes execution, not sustained success.
+    printf '%s\n' 'Checking service stability for 10 seconds before enabling boot.'
+    sleep 10 || _start_fail 39 'Stability observation interrupted.'
+    sudo systemctl is-active --quiet jellyfin.service ||
+        _start_fail 19 'The unit is not active after startup.'
+    substate=$(sudo systemctl show -p SubState --value jellyfin.service) ||
+        _start_fail 40 'Cannot inspect systemd substate.'
+    [ "$substate" = running ] || _start_fail 41 "Unexpected service substate: $substate"
+    current_pid=$(sudo systemctl show -p MainPID --value jellyfin.service) ||
+        _start_fail 42 'Cannot inspect systemd main PID after startup.'
+    [ "$current_pid" = "$pid" ] || _start_fail 43 'Service process changed during startup.'
+    restarts=$(sudo systemctl show -p NRestarts --value jellyfin.service) ||
+        _start_fail 44 'Cannot inspect restart counter.'
+    [ "$restarts" = 0 ] || _start_fail 45 "Unexpected restart count: $restarts"
+    running=$(sudo podman container inspect --format '{{.State.Running}}' "$name") ||
+        _start_fail 20 'Cannot inspect Jellyfin after adoption.'
+    [ "$running" = true ] || _start_fail 21 'Jellyfin is not running after adoption.'
+    sudo systemctl enable jellyfin.service ||
+        _start_fail 46 'Cannot enable Jellyfin for boot.'
     sudo systemctl is-enabled --quiet jellyfin.service ||
-        _fail 22 'The unit is not enabled for boot.'
-    printf '%s\n' 'Jellyfin is running and its systemd unit is active and enabled.'
-    printf '%s\n' 'Verify the web UI; normal stop/start and boot/shutdown acceptance remain separate.'
+        _start_fail 22 'The unit is not enabled for boot.'
+    printf '%s\n' 'Jellyfin remained running during the initial observation; its service is enabled.'
+    printf '%s\n' 'Verify the web UI; longer-term stability and boot/shutdown acceptance remain separate.'
+}
+
+_start_fail()
+{
+    failure_code=$1
+    shift
+    printf 'jellyfin adopt: stopping and disabling unsuccessful service.\n' >&2
+    if ! sudo systemctl disable --now jellyfin.service; then
+        printf '%s\n' 'Could not stop/disable the service; intervene before retrying.' >&2
+    fi
+    _fail "$failure_code" "$@"
 }
 
 _fail()
