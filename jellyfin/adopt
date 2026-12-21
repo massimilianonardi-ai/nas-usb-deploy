@@ -1,0 +1,74 @@
+#!/bin/sh
+# Adopt an existing running Jellyfin container without recreating or restarting it.
+
+main()
+{
+    name=jellyfin
+    service=/etc/systemd/system/jellyfin.service
+
+    [ "$#" -eq 0 ] || _fail 1 'Usage: ./jellyfin/adopt (no arguments).'
+    case "$0" in
+        */*) unit_path=${0%/*}/jellyfin.service ;;
+        *) unit_path=./jellyfin.service ;;
+    esac
+    [ -f "$unit_path" ] || _fail 2 "Local unit not found: $unit_path"
+    unit=$(cat -- "$unit_path") || _fail 3 "Cannot read local unit: $unit_path"
+    [ -n "$unit" ] || _fail 4 "Local unit is empty: $unit_path"
+    command -v sudo >/dev/null 2>&1 || _fail 5 'Host sudo is required.'
+    command -v podman >/dev/null 2>&1 || _fail 6 'Native Podman is required.'
+    command -v systemctl >/dev/null 2>&1 || _fail 7 'Host systemctl is required.'
+    sudo -v </dev/tty || _fail 8 'Host sudo authentication failed.'
+
+    if sudo test -e "$service" || sudo test -L "$service"; then
+        _fail 9 "Unit already exists: $service"
+    fi
+    if sudo systemctl cat jellyfin.service >/dev/null 2>&1; then
+        _fail 10 'A Jellyfin unit is already registered; inspect it first.'
+    fi
+
+    running=$(sudo podman container inspect --format '{{.State.Running}}' "$name") ||
+        _fail 11 'Cannot inspect the existing Jellyfin container.'
+    [ "$running" = true ] || _fail 12 'Jellyfin must already be running for adoption.'
+    policy=$(sudo podman container inspect --format '{{.HostConfig.RestartPolicy.Name}}' "$name") ||
+        _fail 13 'Cannot inspect the container restart policy.'
+    case "$policy" in
+        ''|no) ;;
+        *) _fail 14 "Container restart policy is $policy; resolve it before adopting into systemd." ;;
+    esac
+
+    printf '%s\n' 'The existing container and volumes will be retained.'
+    printf '%s\n' 'Systemd will attach to the running container and enable automatic startup at boot.'
+    printf '%s\n' 'Before enabling boot, remove Jellyfin automatic scan/cleanup triggers that are unsafe with absent media.'
+    printf 'Proceed with adoption? [y/N] ' >/dev/tty
+    IFS= read -r answer </dev/tty || _fail 15 'No confirmation received.'
+    case "$answer" in
+        y|Y|yes|YES|s|S|si|SI|sì|SÌ) ;;
+        *) printf '%s\n' 'Adoption cancelled. No unit installed.'; return 0 ;;
+    esac
+
+    printf '%s\n' "$unit" | sudo sh -c 'umask 022; set -C; cat > "$1"' sh "$service" ||
+        _fail 16 "Cannot create unit without overwriting: $service"
+    sudo systemctl daemon-reload || _fail 17 'systemd daemon-reload failed; inspect the installed unit.'
+    sudo systemctl enable --now jellyfin.service ||
+        _fail 18 'Cannot enable and start the unit; inspect systemd and the existing container.'
+    sudo systemctl is-active --quiet jellyfin.service ||
+        _fail 19 'The unit is not active after startup.'
+    running=$(sudo podman container inspect --format '{{.State.Running}}' "$name") ||
+        _fail 20 'Cannot inspect Jellyfin after adoption.'
+    [ "$running" = true ] || _fail 21 'Jellyfin is not running after adoption.'
+    sudo systemctl is-enabled --quiet jellyfin.service ||
+        _fail 22 'The unit is not enabled for boot.'
+    printf '%s\n' 'Jellyfin is running and its systemd unit is active and enabled.'
+    printf '%s\n' 'Verify the web UI; normal stop/start and boot/shutdown acceptance remain separate.'
+}
+
+_fail()
+{
+    code=$1
+    shift
+    printf 'jellyfin adopt [%s]: %s\n' "$code" "$*" >&2
+    printf '%s\n' 'No automatic container or volume deletion is performed. Inspect any partial unit installation before retrying.' >&2
+    exit "$code"
+}
+
+main "$@"

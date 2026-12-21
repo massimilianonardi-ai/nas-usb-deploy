@@ -26,7 +26,7 @@ If cloned elsewhere, use that checkout path. Review changes before executing an 
 | Application | Installation | Updates |
 | --- | --- | --- |
 | NAS Services | [install](nas-services/install), [operational reference](nas-services/README.md) | Pending safe state migration |
-| Jellyfin | Existing upstream OCI instance; deployment scripts pending inventory | Pending |
+| Jellyfin | [adopt existing instance](jellyfin/adopt), [operational reference](jellyfin/README.md); fresh install pending | Pending |
 | Paperless-ngx | Not installed; stack and storage design pending | Pending |
 
 For a **new** NAS Services instance, review the script then run:
@@ -36,6 +36,16 @@ For a **new** NAS Services instance, review the script then run:
 ```
 
 The installer refuses existing containers and service files. Do not run it to update or adopt a working instance. The existing optional systemd unit is imported unchanged and starts the existing container; it is not an image-recreation mechanism.
+
+## Adopt the existing Jellyfin container
+
+Read [Jellyfin deployment](jellyfin/README.md), especially the removable-media scan precautions, then run:
+
+```sh
+./jellyfin/adopt
+```
+
+This installs only the host lifecycle unit and attaches systemd to the running container. It does not reinstall or update Jellyfin.
 
 ## Read-only inventory of an existing VM
 
