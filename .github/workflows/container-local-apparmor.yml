@@ -1,0 +1,83 @@
+name: Container-local AppArmor validation
+on:
+  push:
+    branches: [validation/container-local-apparmor-run]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    steps:
+      - name: Checkout exact candidate
+        run: |
+          git clone https://github.com/massimilianonardi-ai/nas-usb-deploy.git candidate
+          git -C candidate fetch origin validation/container-local-apparmor
+          git -C candidate checkout --detach 7b862ab6a35b4369c8206815417633183043f4af
+          git -C candidate rev-parse HEAD
+      - name: Compile and command fixture
+        working-directory: candidate
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apparmor podman crun
+          sh -n tools/container-ro
+          sh -n tests/container-policy
+          sudo tests/container-policy
+      - name: Native child namespace and Podman attachment
+        working-directory: candidate
+        run: |
+          sudo sh -eu <<'EOF'
+          name=nas-aa-validation-$$
+          ns=nas-$name
+          dir=/sys/kernel/security/apparmor/policy/namespaces/$ns
+          work=$(mktemp -d)
+          created=no
+          cleanup()
+          {
+              set +e
+              podman rm -f "$name" >/dev/null 2>&1
+              if [ "$created" = yes ]; then
+                  apparmor_parser -R -K -n "$ns" "$work/profile"
+                  rmdir "$dir"
+              fi
+              rm -rf "$work"
+          }
+          trap cleanup EXIT
+          if [ ! -d /sys/kernel/security/apparmor/policy/namespaces ]; then
+              echo 'SKIP native: runner AppArmor policy namespaces unavailable'
+              exit 0
+          fi
+          cat > "$work/profile" <<'POLICY'
+          abi <abi/4.0>,
+          profile nas-access flags=(attach_disconnected,mediate_deleted) {
+            allow all,
+            # BEGIN NAS-USB managed RO
+            # END NAS-USB managed RO
+          }
+          POLICY
+          # Permissive base is solely for this disposable test.
+          mkdir "$dir"
+          created=yes
+          apparmor_parser -a -K -n "$ns" "$work/profile"
+          grep -Fx ":$ns:nas-access (enforce)" /sys/kernel/security/apparmor/profiles
+          base=$(sha256sum "$work/profile")
+          podman run -d --name "$name" --cap-drop=ALL --network=none \
+              --security-opt "apparmor=:$ns:nas-access" \
+              --label "io.rumiai.nas.apparmor-base-sha256=${base%% *}" \
+              --tmpfs /srv/nas:rw,mode=0777 docker.io/library/alpine:3.23 sleep 300
+          podman exec "$name" mkdir -p /etc/apparmor.d
+          podman exec -i "$name" sh -c 'umask 077; cat > /etc/apparmor.d/nas-access' < "$work/profile"
+          pid=$(podman inspect -f '{{.State.Pid}}' "$name")
+          cat "/proc/$pid/attr/apparmor/current"
+          podman exec "$name" sh -c 'echo ok > /srv/nas/sample'
+          ./tools/container-ro "$name"
+          podman exec "$name" cat /srv/nas/sample
+          if podman exec "$name" sh -c 'echo changed > /srv/nas/sample'; then
+              echo 'Unexpected write under namespaced RO' >&2
+              exit 1
+          fi
+          ./tools/container-rw "$name"
+          podman exec "$name" sh -c 'echo restored > /srv/nas/sample'
+          [ "$pid" = "$(podman inspect -f '{{.State.Pid}}' "$name")" ]
+          echo 'PASS native: namespace-only profile, Podman attachment, actual write denial and restoration'
+          EOF
