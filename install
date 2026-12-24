@@ -34,12 +34,14 @@ IFS= read -r answer
 case $answer in y|Y|yes|YES) :;; *) fail 'Cancelled';; esac
 sudo apt-get update
 sudo apt-get install -y git podman crun apparmor hdparm util-linux util-linux-extra coreutils grep sed openssh-server rsync curl
-sudo systemctl enable --now ssh.service
 # Reuse the exact reviewed storage version, not a moving checkout.
 storage="$(dirname "$root")/nas-usb"
 revision=3d5bbdace0930887b2df02749d32d2e2992e0d9a
 if [ ! -e "$storage" ]; then
     git clone https://github.com/massimilianonardi-ai/nas-usb.git "$storage"
+    if [ "$(git -C "$storage" rev-parse HEAD)" != "$revision" ]; then
+        git -C "$storage" checkout --detach "$revision"
+    fi
 fi
 [ -d "$storage/.git" ] || fail "Not a Git checkout: $storage"
 [ -z "$(git -C "$storage" status --porcelain)" ] || fail 'NAS-USB checkout has local changes'
@@ -58,7 +60,7 @@ fi
 sudo "$storage/install.sh"
 conf=/etc/nas-usb/nas-usb.conf
 # Preserve any existing settings before applying the agreed clean deployment configuration.
-if sudo test -e "$conf"; then
+if sudo test -e "$conf" && ! sudo test -e "$conf.before-clean-install"; then
     sudo cp -a -- "$conf" "$conf.before-clean-install"
 fi
 printf '%s\n' "controller=$controller" 'startup_wait=15' 'standby_minutes=15' 'wake_timeout=30' \

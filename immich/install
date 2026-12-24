@@ -63,9 +63,15 @@ done
 sudo systemctl daemon-reload
 sudo systemctl start immich.service
 # Initial real HTTP readiness; no separate test container or fixture.
+all_active()
+{
+    for unit in $names; do
+        sudo systemctl is-active --quiet "$unit.service" || return 1
+    done
+}
 i=0
 while [ "$i" -lt 60 ]; do
-    if sudo systemctl is-active --quiet immich.service immich-db.service immich-redis.service immich-machine-learning.service &&
+    if all_active &&
        curl -fsS --max-time 4 http://127.0.0.1:2283/api/server/ping >/dev/null 2>&1; then
         sudo systemctl enable immich.service
         printf '%s\n' 'Immich ready: http://nas-usb:2283'
