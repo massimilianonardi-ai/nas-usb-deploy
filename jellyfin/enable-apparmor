@@ -30,14 +30,15 @@ inspect() { podman container inspect -f "$1" -- "$id"; }
 [ "$(inspect '{{.AppArmorProfile}}')" = containers-default-0.66.0 ] ||
     fail 'Expected original containers-default-0.66.0 profile'
 image=$(inspect '{{.Image}}')
-image_ref=$(inspect '{{.ImageName}}')
 user=$(inspect '{{.Config.User}}')
 nas=$(inspect '{{range .Mounts}}{{if eq .Destination "/srv/nas"}}{{.Source}}{{end}}{{end}}')
-[ -n "$image" ] && [ -n "$image_ref" ] && [ -n "$user" ] && [ -d "$nas" ] ||
+[ -n "$image" ] && [ -n "$user" ] && [ -d "$nas" ] ||
     fail 'Cannot recover image, identity or NAS source'
 # Refuse to silently discard any changed create options.
 original=$(inspect '{{range .Config.CreateCommand}}{{println .}}{{end}}')
 first=$(printf '%s\n' "$original" | sed -n '1p')
+image_ref=$(printf '%s\n' "$original" | sed -n '$p')
+[ "$(podman image inspect -f '{{.Id}}' "$image_ref")" = "$image" ] || fail 'Original image reference no longer resolves to the installed image'
 [ "${first##*/}" = podman ] || fail 'Unexpected original creation command'
 expected=$(printf '%s\n' "$first" create --name jellyfin --pull=never --user "$user" \
     --network=bridge --tz=local -p 8096:8096/tcp -p 7359:7359/udp \
@@ -58,8 +59,6 @@ renamed=no
 newid=
 mounted=no
 created_ns=no
-installed_loader=no
-installed_dropin=no
 cleanup()
 {
     rc=$?
@@ -85,7 +84,21 @@ trap 'exit 1' HUP INT TERM
 # Expand the same standard macros as the upstream Podman 0.66.0 generator.
 flat=$(apparmor_parser -p -K "$root/apparmor/podman-0.66.0.profile") ||
     fail 'Cannot expand baseline'
+if printf '%s\n' "$flat" | grep -Eq '^[[:space:]]*(#include|include)[[:space:]]'; then
+    fail 'Preprocessor left an unexpanded include'
+fi
+# The operational tools accept no include directives. Drop preprocessor
+# comments (which can mention include files) but preserve managed markers.
+printf '%s\n' "$flat" | awk '
+    $0=="  # BEGIN NAS-USB managed RO" || $0=="  # END NAS-USB managed RO" { print; next }
+    /^[[:space:]]*#/ { next }
+    { print }
+' > "$work/profile"
+flat=$(cat "$work/profile")
 printf '%s\n' "$flat" > "$work/profile"
+if grep -Eq '(^|[[:space:]])(#include|include)[[:space:]]' "$work/profile"; then
+    fail 'Flattened baseline does not satisfy the operational tools'
+fi
 grep -Fxq '  # BEGIN NAS-USB managed RO' "$work/profile" &&
     grep -Fxq '  # END NAS-USB managed RO' "$work/profile" || fail 'Missing managed markers'
 hash=$(sha256sum "$work/profile")
@@ -117,11 +130,9 @@ podman unmount "$newid" || fail 'Cannot release new container rootfs'
 mounted=no
 # Start/reboot restoration reads policy from the actual container. No host profile file.
 install -m 0755 -o 0 -g 0 "$root/apparmor/load" "$loader"
-installed_loader=yes
 install -d -m 0755 /etc/systemd/system/jellyfin.service.d
 printf '[Service]\nExecStartPre=%s jellyfin\n' "$loader" > "$dropin"
 chmod 0644 "$dropin"
-installed_dropin=yes
 systemctl daemon-reload || fail 'Cannot reload service definition'
 systemctl start jellyfin.service || fail 'Cannot start enrolled Jellyfin'
 systemctl is-active --quiet jellyfin.service || fail 'Jellyfin service not active'
