@@ -1,0 +1,76 @@
+#!/bin/sh
+# Isolated command/transaction fixture. The real parser compiles policy;
+# Podman inspection and kernel replacement are simulated, not validated here.
+set -eu
+[ "$(id -u)" = 0 ] || { echo 'Run fixture as root' >&2; exit 1; }
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+parser=$(command -v apparmor_parser)
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' 0
+export work parser
+mkdir "$work/bin" "$work/policies"
+sed -e "s|^PATH=|PATH=$work/bin:|" \
+    -e "s|/etc/apparmor.d/|$work/policies/|g" \
+    -e "s|/run/lock/nas-container-apparmor.lock|$work/lock|" \
+    -e "s|/sys/kernel/security/apparmor/profiles|$work/profiles|" \
+    "$root/tools/container-ro" > "$work/container-ro"
+chmod 755 "$work/container-ro"
+ln -s container-ro "$work/container-rw"
+cat > "$work/bin/podman" <<'MOCK'
+#!/bin/sh
+case "$*" in
+    'ps -aq --no-trunc') printf 'reader\ncontrol\n';;
+    'container inspect --format {{.Name}} -- reader') echo reader;;
+    'container inspect --format {{.AppArmorProfile}} -- reader') echo "${ASSIGNED:-nas-reader}";;
+    'container inspect --format {{.Name}} {{.AppArmorProfile}} -- reader') echo "reader ${ASSIGNED:-nas-reader}";;
+    'container inspect --format {{.Name}} {{.AppArmorProfile}} -- control') echo "control ${CONTROL:-containers-default}";;
+    *) exit 1;;
+esac
+MOCK
+cat > "$work/bin/apparmor_parser" <<'MOCK'
+#!/bin/sh
+if [ "$1" = -r ]; then
+    [ "${FAIL_RELOAD:-no}" != yes ] || exit 1
+    cp -- "$3" "$work/loaded"
+else
+    exec "$parser" "$@"
+fi
+MOCK
+chmod 755 "$work/bin/"*
+printf 'nas-reader (enforce)\n' > "$work/profiles"
+p="$work/policies/nas-reader"
+cat > "$p" <<'POLICY'
+profile nas-reader flags=(attach_disconnected,mediate_deleted) {
+  file,
+  # BEGIN NAS-USB managed RO
+  # END NAS-USB managed RO
+}
+POLICY
+ro="$work/container-ro"
+rw="$work/container-rw"
+"$ro" reader
+"$ro" reader
+[ "$(grep -Fc 'deny /srv/nas{,/,/**} wl,' "$p")" = 1 ]
+"$ro" reader /srv/nas/Movie
+"$rw" reader /srv/nas/Movie
+! grep -Fq 'deny /srv/nas/Movie' "$p"
+grep -Fq 'deny /srv/nas{,/,/**} wl,' "$p"
+"$rw" reader
+"$rw" reader
+! grep -Fq 'deny /srv/nas' "$p"
+grep -Fxq '  file,' "$p"
+cmp "$p" "$work/loaded"
+cp "$p" "$work/before"
+! "$ro" reader '/srv/nas/*'
+! "$ro" reader '/srv/nas/../etc'
+! "$ro" reader /etc
+! "$ro" reader '/srv/nas/.'
+! env ASSIGNED=containers-default "$ro" reader
+! env CONTROL=nas-reader "$ro" reader
+! env FAIL_RELOAD=yes "$ro" reader
+cmp "$p" "$work/before"
+cmp "$p" "$work/loaded"
+sed -i '/# END NAS-USB managed RO/d' "$p"
+! "$ro" reader
+cmp "$work/before" "$work/loaded"
+printf '%s\n' 'PASS: public commands, real parser compilation, idempotency, exact-path removal, scope and failure checks (mocked Podman/kernel)'

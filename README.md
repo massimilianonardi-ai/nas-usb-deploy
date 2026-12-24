@@ -59,6 +59,15 @@ Review [tools/status](tools/status), then run it from an interactive terminal on
 
 The command accepts no arguments. It reports host identity, containers and image digests, selected mount and numeric identity information, named volumes, systemd lifecycle and NAS-USB mount state. It does not install, stop, start, recreate or update containers, write to the NAS or dump container environment variables, passwords or full service definitions. Inspect the output for site-specific paths and identifiers before sharing it. This is an operator diagnostic, not an automated functional test.
 
+## Optional per-container write restriction
+
+```sh
+sudo ./tools/container-ro jellyfin
+sudo ./tools/container-rw jellyfin
+```
+
+See [container policy](apparmor/README.md) for one-time enrollment, optional path scope and operational limitations. Existing containers are not automatically migrated.
+
 ## Repository boundary
 
 Keep application-specific install/update commands, host unit templates and non-secret configuration examples here. Store actual credentials, host-local configuration, data, and backups outside Git. No additional host package installer, automatic image replacement, or NAS Services automated tests. No changes to the existing VM are required by the repository migration.

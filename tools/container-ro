@@ -1,0 +1,90 @@
+#!/bin/sh
+# Switch only the managed path restrictions of an enrolled Podman container.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+LC_ALL=C
+export LC_ALL
+umask 077
+
+fail()
+{
+    code=$1
+    shift
+    printf '%s: %s\n' "${0##*/}" "$*" >&2
+    exit "$code"
+}
+
+case ${0##*/} in
+    container-ro) action=ro;;
+    container-rw) action=rw;;
+    *) fail 1 'Invoke as container-ro or container-rw';;
+esac
+[ "$#" -ge 1 ] && [ "$#" -le 2 ] ||
+    fail 2 "Usage: ${0##*/} CONTAINER [/srv/nas[/PATH]]"
+[ "$(id -u)" = 0 ] || fail 3 'Run on the host as root (sudo)'
+target=$1
+path=${2-/srv/nas}
+case $target in ''|*[!A-Za-z0-9_.-]*|-*) fail 4 'Invalid container name or ID';; esac
+case $path in /srv/nas|/srv/nas/*) :;; *) fail 5 'Path must be /srv/nas or a descendant';; esac
+case $path in *[!A-Za-z0-9_./-]*|*//*|*/./*|*/../*|*/.|*/..|*/) fail 6 'Use a canonical literal path (no spaces, globs or dot components)';; esac
+for cmd in podman apparmor_parser flock; do
+    command -v "$cmd" >/dev/null || fail 7 "Missing required command: $cmd"
+done
+exec 9>/run/lock/nas-container-apparmor.lock
+flock -x 9 || fail 8 'Cannot acquire policy lock'
+name=$(podman container inspect --format '{{.Name}}' -- "$target") || fail 9 "Cannot resolve container: $target"
+case $name in ''|*[!A-Za-z0-9_.-]*|-*) fail 10 'Unexpected canonical container name';; esac
+profile=nas-$name
+assigned=$(podman container inspect --format '{{.AppArmorProfile}}' -- "$name") || fail 11 "Cannot inspect profile: $name"
+[ "$assigned" = "$profile" ] || fail 12 "$name is not enrolled (expected $profile, found $assigned)"
+ids=$(podman ps -aq --no-trunc) || fail 13 'Cannot enumerate containers'
+for id in $ids; do
+    other=$(podman container inspect --format '{{.Name}} {{.AppArmorProfile}}' -- "$id") || fail 14 "Cannot inspect container: $id"
+    case $other in "$name $profile") :;; *" $profile") fail 15 "Profile $profile is also assigned to $other";; esac
+done
+profiles=/sys/kernel/security/apparmor/profiles
+grep -Fxq -- "$profile (enforce)" "$profiles" || fail 16 "Profile is not loaded in enforce mode: $profile"
+source=/etc/apparmor.d/$profile
+[ -f "$source" ] && [ ! -L "$source" ] || fail 17 "Missing dedicated policy source: $source"
+owner=$(stat -c '%u' -- "$source") || fail 18 "Cannot stat policy: $source"
+mode=$(stat -c '%a' -- "$source") || fail 19 "Cannot read policy mode: $source"
+[ "$owner" = 0 ] || fail 20 "Policy must be owned by root: $source"
+case $mode in 400|440|444|600|640|644) :;; *) fail 21 "Unsafe policy file mode: $source ($mode)";; esac
+names=$(apparmor_parser -N -K "$source") || fail 22 "Cannot parse policy names: $source"
+[ "$names" = "$profile" ] || fail 23 "Policy must define only $profile"
+tmp=$(mktemp "/etc/apparmor.d/.$profile.XXXXXX") || fail 24 'Cannot stage policy'
+trap 'rm -f -- "$tmp"' 0
+trap 'exit 130' HUP INT TERM
+
+# A single literal rule per path; the brace alternatives cover the path,
+# directory itself, and all descendants. Do not edit the baseline policy.
+awk -v target="$path" -v action="$action" '
+    BEGIN { begin="  # BEGIN NAS-USB managed RO"; end="  # END NAS-USB managed RO"; suffix="{,/,/**}" }
+    function valid(p) { return p ~ /^\/srv\/nas(\/[A-Za-z0-9._-]+)*$/ && p !~ /\/\.(\.)?(\/|$)/ }
+    $0 == begin { if (state != 0) bad=1; state=1; print; next }
+    $0 == end {
+        if (state != 1) bad=1
+        if (action == "ro" && !found) print "  deny " target suffix " wl,"
+        state=2; print; next
+    }
+    state == 1 {
+        n=length($2)-length(suffix)
+        p=substr($2,1,n)
+        if (NF != 3 || $1 != "deny" || $3 != "wl," || n < 1 || substr($2,n+1) != suffix || !valid(p) || seen[p]++) { bad=1; next }
+        if (p == target) { found=1; if (action == "rw") next }
+        if (action == "rw" && index(target,p "/") == 1) print "Ancestor restriction remains: " p > "/dev/stderr"
+        print "  deny " p suffix " wl,"
+        next
+    }
+    { print }
+    END { if (bad || state != 2) exit 1 }
+' "$source" > "$tmp" || fail 25 "Invalid managed block in $source"
+apparmor_parser -Q -K "$tmp" || fail 26 "Candidate policy rejected: $profile"
+# Reload even when the file is unchanged, so the kernel matches the source.
+apparmor_parser -r -K "$tmp" || fail 27 "Cannot replace profile: $profile"
+if ! mv -f -- "$tmp" "$source"; then
+    apparmor_parser -r -K "$source" || fail 29 "Persistence and policy rollback failed: $profile"
+    fail 28 "Cannot persist profile (previous policy reloaded): $profile"
+fi
+printf '%s: %s %s: managed restriction %s\n' "${0##*/}" "$name" "$path" "$(if [ "$action" = ro ]; then printf enabled; else printf removed; fi)"
