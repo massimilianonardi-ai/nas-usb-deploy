@@ -21,6 +21,10 @@ git pull --ff-only
 
 If cloned elsewhere, use that checkout path. Review changes before executing an updated script. Pulling Git changes does not update OCI images, modify installed systemd units or restart services. Do not keep actual credentials, host-local configuration or backups in the checkout.
 
+## Complete clean VM installation
+
+On Ubuntu 26.04, run `./install` as the normal sudo-enabled administrator from the checkout. Optional argument: dedicated guest USB PCI address (default `0000:01:00.0`, validated in sysfs). Installs native Podman and host prerequisites, installs selected NAS-USB 0.5.9 and sets the agreed 15-minute timeout and lifecycle policy, then invokes all four application installers. No automatic rollback or update of existing applications. See [clean deployment](clean-deployment.md).
+
 ## Current commands
 
 | Application | Installation | Updates |
@@ -28,6 +32,7 @@ If cloned elsewhere, use that checkout path. Review changes before executing an 
 | NAS Services | [install](nas-services/install), [operational reference](nas-services/README.md) | Pending safe state migration |
 | Jellyfin | [install](jellyfin/install), [operational reference](jellyfin/README.md) | Pending |
 | Paperless-ngx | [install](paperless/install), [operational reference](paperless/README.md) | Pending |
+| Immich | [install](immich/install), [operational reference](immich/README.md) | Pending |
 
 ## Installation on a clean VM
 
@@ -35,6 +40,7 @@ If cloned elsewhere, use that checkout path. Review changes before executing an 
 ./nas-services/install
 ./jellyfin/install
 ./paperless/install
+./immich/install
 ```
 
 All installers use the same model: pull selected versioned images, create stopped containers, install permanent systemd units, start through systemd and enable boot after initial checks. They refuse existing state. Paperless uses dedicated Valkey and PostgreSQL containers; only paperless.service is operated/enabled. No special migration or transient startup command is needed. See [Clean deployment](clean-deployment.md) for rollback preparation.
@@ -42,12 +48,12 @@ All installers use the same model: pull selected versioned images, create stoppe
 ## Normal operation on an installed VM
 
 ```sh
-sudo systemctl start nas-services.service jellyfin.service paperless.service
-sudo systemctl stop nas-services.service jellyfin.service paperless.service
-sudo systemctl restart nas-services.service jellyfin.service paperless.service
+sudo systemctl start nas-services.service jellyfin.service paperless.service immich.service
+sudo systemctl stop nas-services.service jellyfin.service paperless.service immich.service
+sudo systemctl restart nas-services.service jellyfin.service paperless.service immich.service
 ```
 
-The service units start and stop existing containers. No install script is involved during normal startup, shutdown or restart. All three application services are ordered after nas-usb.service when in the same transaction. Stop consumers before independently stopping NAS-USB.
+The service units start and stop existing containers. No install script is involved during normal startup, shutdown or restart. All application services are ordered after nas-usb.service when in the same transaction. Stop consumers before independently stopping NAS-USB.
 
 ## Read-only inventory of an existing VM
 

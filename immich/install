@@ -1,0 +1,77 @@
+#!/bin/sh
+# Fresh Immich install: upstream v4.0.1 images with native Podman and systemd.
+set -eu
+fail() { printf 'immich/install: %s\n' "$*" >&2; exit 1; }
+[ "$(id -u)" != 0 ] && [ "$#" = 0 ] || fail 'Run ./immich/install as the normal sudo-enabled user'
+[ -t 0 ] || fail 'Interactive terminal required'
+cd "$(dirname "$0")"
+sudo -v
+server=ghcr.io/immich-app/immich-server:v4.0.1
+ml=ghcr.io/immich-app/immich-machine-learning:v4.0.1
+db=ghcr.io/immich-app/postgres:19-vectorchord1.5.0
+redis=docker.io/valkey/valkey:9@sha256:3add1a336a920ea54770a001ab6feb3da5fceea96a40373a3a2cd469b815f0b7
+names='immich immich-db immich-redis immich-machine-learning'
+volumes='immich-data immich-cache immich-db-data immich-model-cache immich-redis-data'
+for name in $names; do
+    if sudo podman container exists "$name"; then fail "Existing container: $name"; fi
+    if sudo systemctl cat "$name.service" >/dev/null 2>&1; then fail "Existing unit: $name.service"; fi
+    [ -r "$name.service" ] || fail "Missing unit template: $name.service"
+done
+for name in $volumes; do
+    if sudo podman volume exists "$name"; then fail "Existing volume: $name"; fi
+done
+if sudo podman network exists immich-net; then fail 'Existing network: immich-net'; fi
+if sudo podman secret inspect immich-db-password >/dev/null 2>&1; then fail 'Existing database secret'; fi
+sudo test -d /srv/nas || fail 'Missing NAS mount root'
+propagation=$(sudo findmnt -n -o PROPAGATION -T /srv/nas)
+case $propagation in *shared*|*slave*) :;; *) fail "Incompatible mount propagation: $propagation";; esac
+printf '%s\n' 'Immich v4.0.1; CPU machine learning; separate PostgreSQL 19/VectorChord and Valkey.' \
+    'Persistent local named volumes; /srv/nas external library bind; port 2283.' \
+    'External originals are RO by default through NAS-USB; explicitly RW mounts may permit writes.' \
+    'Do not configure real libraries until missing-media behavior is checked.'
+printf 'Install Immich? [y/N] '
+IFS= read -r answer
+case $answer in y|Y|yes|YES) :;; *) fail 'Cancelled';; esac
+for image in "$server" "$ml" "$db" "$redis"; do
+    sudo podman pull "$image"
+done
+sudo podman network create immich-net
+for name in $volumes; do sudo podman volume create "$name"; done
+# Only DB and server receive this generated secret. It is not stored in Git.
+password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+[ "${#password}" = 64 ] || fail 'Cannot generate database password'
+printf '%s' "$password" | sudo podman secret create immich-db-password -
+unset password
+sudo podman create --name immich-db --pull=never --network immich-net --network-alias database \
+    --secret immich-db-password,type=mount,mode=0444 \
+    -e POSTGRES_PASSWORD_FILE=/run/secrets/immich-db-password \
+    -e POSTGRES_USER=postgres -e POSTGRES_DB=immich -e POSTGRES_INITDB_ARGS=--data-checksums \
+    --shm-size=128m -v immich-db-data:/var/lib/postgresql/data "$db"
+sudo podman create --name immich-redis --pull=never --network immich-net --network-alias redis \
+    -v immich-redis-data:/data "$redis"
+sudo podman create --name immich-machine-learning --pull=never --network immich-net --tz=local \
+    -v immich-model-cache:/cache "$ml"
+sudo podman create --name immich --pull=never --network immich-net --tz=local \
+    --secret immich-db-password,type=mount,mode=0444 \
+    -e DB_PASSWORD_FILE=/run/secrets/immich-db-password -e DB_HOSTNAME=database \
+    -e DB_USERNAME=postgres -e DB_DATABASE_NAME=immich -e REDIS_HOSTNAME=redis \
+    -p 2283:2283 -v immich-data:/data -v immich-cache:/cache \
+    -v /srv/nas:/srv/nas:ro,rbind,rslave "$server"
+for name in $names; do
+    sudo install -m 0644 "$name.service" "/etc/systemd/system/$name.service"
+done
+sudo systemctl daemon-reload
+sudo systemctl start immich.service
+# Initial real HTTP readiness; no separate test container or fixture.
+i=0
+while [ "$i" -lt 60 ]; do
+    if sudo systemctl is-active --quiet immich.service immich-db.service immich-redis.service immich-machine-learning.service &&
+       curl -fsS --max-time 4 http://127.0.0.1:2283/api/server/ping >/dev/null 2>&1; then
+        sudo systemctl enable immich.service
+        printf '%s\n' 'Immich ready: http://nas-usb:2283'
+        exit 0
+    fi
+    i=$((i + 1))
+    sleep 5
+done
+fail 'Immich did not become ready; inspect journalctl -u immich -u immich-db -u immich-redis -u immich-machine-learning. State retained.'

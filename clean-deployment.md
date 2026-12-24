@@ -1,38 +1,26 @@
 # Clean deployment after VM snapshot rollback
 
-This is an operator procedure, not an automated VM rollback. Use a powered-off snapshot whose contents are known; never restore a running-memory snapshot with external USB storage. Rollback reverts the VM disk state, not the contents of passed-through physical disks. Preserve anything needed outside the reverted VM (configuration, credentials through a secure method, application data and backups), or explicitly accept losing the trial state. Never write secrets to Git. The user controls the Proxmox snapshot and rollback.
+Rollback is performed by the operator in Proxmox, not by this installer. Stop consumers before NAS-USB, verify clean unmount and complete VM shutdown before restoring a powered-off clean snapshot. Preserve any trial data/credentials that matter outside the snapshot. USB disk contents are not reverted.
 
-## Before rollback
+## Install everything
 
-- Stop the installed application services (NAS Services, Jellyfin and Paperless if present) before stopping NAS-USB. Verify that there are no remaining mounts under /srv/nas and inspect the NAS-USB journal for cleanup errors. Do not force/lazy unmount or power off with busy disks. Complete normal VM shutdown before restoring the selected snapshot; do not power-cycle the hub while the VM is running.
-- The previous clean application installation was verified on the reference VM. The simplified direct systemd installation paths need a new clean-baseline run when practical. Keep a recoverable snapshot/backup if the current setup needs to be retained.
-
-## After rollback
-
-Inspect the actual snapshot baseline first; do not reinstall working NAS-USB or overwrite existing containers. Check Ubuntu, native Podman, Git and NAS-USB. If NAS-USB is absent, follow the [NAS-USB v0.4.0 instructions](https://github.com/massimilianonardi-ai/nas-usb/tree/c0734202e3a150e557fac78877dc16a68d2465a7) and restore the correct guest controller/configuration after verification, not a guessed PCI address. Verify its service and /srv/nas mount root before installing applications. No new storage policy is introduced by this repository.
-
-If no checkout exists:
+On the clean Ubuntu 26.04 VM, as the normal sudo-enabled user:
 
 ```sh
+sudo apt-get update
+sudo apt-get install -y git
 cd "$HOME"
 git clone https://github.com/massimilianonardi-ai/nas-usb-deploy.git
 cd nas-usb-deploy
+./install
 ```
 
-Otherwise use the existing checkout and git pull --ff-only. Review and run ./tools/status before proceeding. On a clean application baseline (no existing containers, corresponding units, or dedicated application volumes, Paperless network and secrets):
+If a checkout already exists, use git pull --ff-only instead of cloning. The installer installs Podman, crun, AppArmor, hdparm, lsfd, SSH, rsync and curl through Ubuntu APT, then NAS-USB 0.5.9 (selected commit), configures /srv/nas, 15-minute standby, cleanup-empty pci-bind at start and cleanup-empty standby-all pci-unbind at stop. The optional PCI argument overrides the verified reference VM address: `./install 0000:01:00.0`. Verify that it is the dedicated USB controller, not an unrelated controller. A pre-existing storage-only installation can be stopped and upgraded; existing application state is refused, not erased. The prior NAS-USB configuration is copied to nas-usb.conf.before-clean-install. No application update or migration.
 
-```sh
-./nas-services/install && ./jellyfin/install && ./paperless/install
-```
+It calls the normal NAS Services, Jellyfin, Paperless (PostgreSQL) and Immich installers sequentially. Respond to their existing interactive prompts, choose /srv/nas for the NAS binds, and set the NAS Services account/password. GHCR may require read:packages login. No hardcoded credentials. If a step fails, the installer stops and preserves all created state; inspect and continue with the appropriate individual installer only when its clean prerequisites hold. Do not run ./install again over partially installed apps. No automatic deletes.
 
-Choose the intended existing NAS directory (normally /srv/nas), confirm each installation once, and create the NAS Services administrator interactively. All installers install and enable their ordinary permanent systemd service; Paperless pulls private broker and PostgreSQL dependencies. Do not run these commands against an existing application. If a command fails, stop and inspect before continuing. GHCR NAS Services may require authorized read:packages login; never paste credentials into logs. Complete Jellyfin setup in the UI and disable unsafe removable-media scan/cleanup triggers before adding real libraries. Create the Paperless administrator in its UI; use disposable documents only until independent backup/restore is validated.
+Before running, verify VM RAM, CPU and free disk space. Immich alone recommends 8 GB RAM and four cores; the other services need additional headroom. No automatic VM resizing. If the Ubuntu snapshot has a small LVM root, extend it deliberately if needed.
 
-## Acceptance
+## Finish configuration and snapshot
 
-```sh
-./tools/status
-systemctl status nas-usb.service nas-services.service jellyfin.service paperless.service paperless-broker.service paperless-db.service --no-pager
-sudo podman ps
-```
-
-Check Cockpit and Webmin, SMB access, Jellyfin UI and healthy status, Paperless login, database/broker and disposable-document OCR/search. Use disposable files/media first. Confirm no writes to absent-volume fallback directories, effective RO/RW and propagation of nested and newly mounted disks, and orderly stop/start before VM reboot/shutdown validation. All three application units order after NAS-USB only when participating in the same transaction; manually stop consumers before independent NAS-USB stop. No forced shutdown. Controlled updates, durable application state migration and backup/restore remain separate work; a clean trial deployment is not evidence that these work.
+Open Cockpit 9090 HTTPS, Webmin 10000 HTTPS, Jellyfin 8096, Paperless 8000 and Immich 2283 from trusted clients; set application accounts, Samba shares and libraries deliberately. Paperless and Immich keep managed data/database on VM-local volumes, not on USB originals. Disable unsafe removable-media scans/cleanup before adding real libraries. Verify actual service access and storage state using normal commands. Then shut down cleanly and create the definitive powered-off VM snapshot in Proxmox. Snapshot is not a backup of USB media or a substitute for independent backup of future application data. No additional automated tests, reverse proxy, custom AppArmor, update orchestration or path parameterization.

@@ -1,0 +1,16 @@
+[Unit]
+Description=Immich machine learning
+Wants=network-online.target
+After=network-online.target
+PartOf=immich.service
+RequiresMountsFor=/var/lib/containers/storage
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/podman start --attach --sig-proxy=false immich-machine-learning
+ExecStop=/usr/bin/podman stop --ignore --time=120 immich-machine-learning
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=150s
+KillMode=process
+Delegate=yes

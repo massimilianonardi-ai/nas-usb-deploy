@@ -1,0 +1,19 @@
+[Unit]
+Description=Immich server
+Wants=network-online.target
+Requires=immich-db.service immich-redis.service immich-machine-learning.service
+After=network-online.target nas-usb.service immich-db.service immich-redis.service immich-machine-learning.service
+RequiresMountsFor=/var/lib/containers/storage
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/podman start --attach --sig-proxy=false immich
+ExecStop=/usr/bin/podman stop --ignore --time=120 immich
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=150s
+KillMode=process
+Delegate=yes
+
+[Install]
+WantedBy=multi-user.target
