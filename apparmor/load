@@ -1,0 +1,48 @@
+#!/bin/sh
+# Load the container-local policy before the existing systemd service starts.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+fail()
+{
+    printf 'nas-container-policy-load: %s\n' "$*" >&2
+    exit 1
+}
+[ "$(id -u)" = 0 ] && [ "$#" = 1 ] || fail 'Usage: root nas-container-policy-load CONTAINER'
+name=$1
+case $name in ''|*[!A-Za-z0-9_.-]*|-*) fail 'Invalid container name';; esac
+ns=nas-$name
+qualified=:$ns:nas-access
+nsdir=/sys/kernel/security/apparmor/policy/namespaces/$ns
+id=$(podman container inspect -f '{{.Id}}' -- "$name") || fail 'Container not found'
+inspect() { podman container inspect -f "$1" -- "$id"; }
+[ "$(inspect '{{.AppArmorProfile}}')" = "$qualified" ] || fail 'Unexpected profile assignment'
+[ "$(inspect '{{.State.Running}}')" = false ] || fail 'Container must be stopped before startup loading'
+expected=$(inspect '{{index .Config.Labels "io.rumiai.nas.apparmor-base-sha256"}}') || fail 'Cannot read baseline digest'
+case $expected in ''|*[!a-f0-9]*) fail 'Invalid baseline digest';; esac
+[ "${#expected}" = 64 ] || fail 'Invalid baseline digest length'
+# Read the persistent source from the stopped container, not from host policy files.
+policy=$(podman cp "$id:/etc/apparmor.d/nas-access" - | tar -xOf -) ||
+    fail 'Cannot read internal profile'
+baseline=$(printf '%s\n' "$policy" | awk '
+    BEGIN { begin="  # BEGIN NAS-USB managed RO"; end="  # END NAS-USB managed RO"; suffix="{,/,/**}" }
+    $0==begin { if (state!=0) bad=1; state=1; print; next }
+    $0==end { if (state!=1) bad=1; state=2; print; next }
+    state==1 {
+        n=length($2)-length(suffix); p=substr($2,1,n)
+        if (NF!=3 || $1!="deny" || $3!="wl," || n<1 ||
+            substr($2,n+1)!=suffix || p !~ /^\/srv\/nas(\/[A-Za-z0-9._-]+)*$/ ||
+            p ~ /\/\.(\.)?(\/|$)/ || seen[p]++) bad=1
+        next
+    }
+    { print }
+    END { if (bad || state!=2) exit 1 }
+') || fail 'Invalid internal managed rules'
+hash=$(printf '%s\n' "$baseline" | sha256sum)
+[ "${hash%% *}" = "$expected" ] || fail 'Untrusted internal baseline'
+[ -d "$nsdir" ] || mkdir -- "$nsdir" || fail 'Cannot create child namespace'
+names=$(printf '%s\n' "$policy" | apparmor_parser -N -K -n "$ns") || fail 'Cannot parse policy'
+[ "$names" = ":$ns://nas-access" ] || [ "$names" = "$qualified" ] || fail "Unexpected parsed names: $names"
+printf '%s\n' "$policy" | apparmor_parser -r -K -n "$ns" || fail 'Cannot load child policy'
+grep -Fxq -- "$qualified (enforce)" /sys/kernel/security/apparmor/profiles ||
+    fail 'Child profile is not enforcing'

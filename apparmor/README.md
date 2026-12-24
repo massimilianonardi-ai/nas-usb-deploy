@@ -1,6 +1,6 @@
 # Container-local AppArmor policy
 
-**Implemented; native hosted validation passed. Reference VM enrollment is pending.** This replaces the earlier host-root-profile implementation, which did not satisfy the requested isolation.
+**Implemented; one-time Jellyfin enrollment available. Actual reference VM migration is pending.** This replaces the earlier host-root-profile implementation, which did not satisfy the requested isolation.
 
 ```sh
 sudo ./tools/container-ro jellyfin
@@ -13,7 +13,7 @@ The commands run on the host, operate only on a running, enrolled rootful Podman
 
 The default path is /srv/nas; optional absolute literal descendant, ASCII letters/digits/dot/underscore/hyphen/slashes, no spaces, dot/dot-dot segments, trailing slash or policy syntax. RO adds a deny rule for that path and subtree; RW removes the exact managed rule, preserving other rules and base policy. Parent restrictions still apply. Existing open descriptors/mappings are excluded from this scope.
 
-## Required one-time enrollment (not implemented)
+## One-time enrollment
 
 Before either command can succeed, an administrator must prepare a child AppArmor namespace with a reviewed **full base profile preserving the original confinement**, not a permissive overlay, and attach it to the container as the actual enforcing profile. For jellyfin the expected qualified name is :nas-jellyfin:nas-access. The same profile source must exist in the container's own writable layer at /etc/apparmor.d/nas-access, root-owned mode 0600; /etc and /etc/apparmor.d must be root-owned non-writable by others, not symlinks. No host-mounted policy files. Source is self-contained (flatten includes), with exactly one local profile named nas-access and an initially empty block in its body:
 
@@ -37,3 +37,11 @@ Sources: https://www.apparmor.net/man/master/apparmor_parser/ ; https://www.appa
 ## Reference VM smoke test
 
 From the checkout run `sudo ./tests/container-policy-native`. Uses the local Jellyfin image, a new disconnected disposable container, its own temporary AppArmor child namespace and a RW tmpfs inside the container. The experimental permissive profile is not a production policy. Checks baseline write, RO denial, RW restoration, printed container-local policy and unchanged PID; cleanup removes only test resources. The launcher adapts the already executed hosted native test to the local image; reference VM execution is pending. No existing container, USB disk or host root policy is modified.
+
+## Use on the existing Jellyfin service
+
+Run `sudo ./jellyfin/enable-apparmor` once from this checkout. This is the real service migration, not an experiment. It requires the existing original installation and refuses changed creation options or an already-used namespace. Uses the locally installed image and existing configuration/cache volumes; no image pull or volume removal. Stops Jellyfin, retains its original container as `jellyfin-before-apparmor`, and creates the replacement with the same original options plus the child-profile assignment and pinned baseline digest. The source derives from upstream containers/common 0.66.0, using the existing host AppArmor macros, and is stored only inside the new container. Ubuntu-specific source patches were not independently compared. The migration installs a root-owned startup loader `/usr/local/sbin/nas-container-policy-load` and the Jellyfin systemd drop-in `/etc/systemd/system/jellyfin.service.d/50-nas-container-policy.conf`, needed to restore the internal policy into its namespace before starting after a host reboot. Neither modifies host root AppArmor policy or `/etc/apparmor.d` on the host. The original container must not be started concurrently with the replacement, because they share the same data volumes. This operational migration has not yet been executed on the reference VM; no claim that its application-specific startup and stop behavior are validated.
+
+After successful migration use the two ordinary commands in the first section. Inspect the internal file with `sudo podman exec --user 0:0 jellyfin cat /etc/apparmor.d/nas-access`.
+
+If migration fails after the original is renamed, restore service without deleting any volume: stop jellyfin.service; if the new jellyfin container exists, rename it to a new unused name (e.g. jellyfin-apparmor-failed); rename jellyfin-before-apparmor back to jellyfin; remove only the above enrollment drop-in and loader if created by this migration; systemctl daemon-reload; systemctl start jellyfin.service. Do not start both containers. If a stop fails, inspect it rather than forcibly disconnecting or deleting storage. The child namespace may remain in kernel until reboot or deliberate removal; it does not affect the restored original shared-profile container.

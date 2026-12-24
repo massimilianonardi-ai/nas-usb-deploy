@@ -1,0 +1,132 @@
+#!/bin/sh
+# One-time migration of the existing NAS Jellyfin deployment. Never remove its volumes.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 077
+fail()
+{
+    printf 'jellyfin enable-apparmor: %s\n' "$*" >&2
+    exit 1
+}
+[ "$(id -u)" = 0 ] && [ "$#" = 0 ] || fail 'Usage: sudo ./jellyfin/enable-apparmor'
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+name=jellyfin
+backup=jellyfin-before-apparmor
+ns=nas-jellyfin
+qualified=:$ns:nas-access
+nsdir=/sys/kernel/security/apparmor/policy/namespaces/$ns
+loader=/usr/local/sbin/nas-container-policy-load
+dropin=/etc/systemd/system/jellyfin.service.d/50-nas-container-policy.conf
+for cmd in podman apparmor_parser systemctl sha256sum; do
+    command -v "$cmd" >/dev/null || fail "Missing $cmd"
+done
+[ ! -e "$loader" ] && [ ! -L "$loader" ] || fail "$loader already exists"
+[ ! -e "$dropin" ] && [ ! -L "$dropin" ] || fail "$dropin already exists"
+[ ! -e "$nsdir" ] || fail "Namespace $ns already exists"
+if podman container exists "$backup"; then fail "$backup already exists"; fi
+id=$(podman container inspect -f '{{.Id}}' "$name") || fail 'Jellyfin not found'
+inspect() { podman container inspect -f "$1" -- "$id"; }
+[ "$(inspect '{{.AppArmorProfile}}')" = containers-default-0.66.0 ] ||
+    fail 'Expected original containers-default-0.66.0 profile'
+image=$(inspect '{{.Image}}')
+image_ref=$(inspect '{{.ImageName}}')
+user=$(inspect '{{.Config.User}}')
+nas=$(inspect '{{range .Mounts}}{{if eq .Destination "/srv/nas"}}{{.Source}}{{end}}{{end}}')
+[ -n "$image" ] && [ -n "$image_ref" ] && [ -n "$user" ] && [ -d "$nas" ] ||
+    fail 'Cannot recover image, identity or NAS source'
+# Refuse to silently discard any changed create options.
+original=$(inspect '{{range .Config.CreateCommand}}{{println .}}{{end}}')
+first=$(printf '%s\n' "$original" | sed -n '1p')
+[ "${first##*/}" = podman ] || fail 'Unexpected original creation command'
+expected=$(printf '%s\n' "$first" create --name jellyfin --pull=never --user "$user" \
+    --network=bridge --tz=local -p 8096:8096/tcp -p 7359:7359/udp \
+    -v jellyfin-config:/config:U -v jellyfin-cache:/cache:U \
+    -v "$nas:/srv/nas:ro,rbind,rslave" "$image_ref")
+[ "$original" = "$expected" ] || {
+    printf '%s\n' "$original" >&2
+    fail 'Original creation options differ from repository installer; no changes made'
+}
+for volume in jellyfin-config jellyfin-cache; do
+    podman volume exists "$volume" || fail "Missing existing volume: $volume"
+done
+[ -d /sys/kernel/security/apparmor/policy/namespaces ] || fail 'AppArmor child namespaces unavailable'
+[ -f /etc/apparmor.d/tunables/global ] && [ -f /etc/apparmor.d/abstractions/base ] ||
+    fail 'Expected standard AppArmor macros are missing'
+work=$(mktemp -d)
+renamed=no
+newid=
+mounted=no
+created_ns=no
+installed_loader=no
+installed_dropin=no
+cleanup()
+{
+    rc=$?
+    trap - EXIT
+    set +e
+    if [ "$mounted" = yes ]; then podman unmount "$newid" || rc=1; fi
+    if [ "$rc" != 0 ]; then
+        printf '%s\n' 'Enrollment incomplete; existing volumes have not been removed.' >&2
+        if [ "$renamed" = yes ]; then
+            printf '%s\n' "Original container retained as $backup. See rollback procedure in apparmor/README.md." >&2
+        else
+            if [ "$created_ns" = yes ]; then
+                apparmor_parser -R -K -n "$ns" "$work/profile" 2>/dev/null || :
+                rmdir "$nsdir" 2>/dev/null || :
+            fi
+        fi
+    fi
+    rm -rf -- "$work"
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+# Expand the same standard macros as the upstream Podman 0.66.0 generator.
+flat=$(apparmor_parser -p -K "$root/apparmor/podman-0.66.0.profile") ||
+    fail 'Cannot expand baseline'
+printf '%s\n' "$flat" > "$work/profile"
+grep -Fxq '  # BEGIN NAS-USB managed RO' "$work/profile" &&
+    grep -Fxq '  # END NAS-USB managed RO' "$work/profile" || fail 'Missing managed markers'
+hash=$(sha256sum "$work/profile")
+hash=${hash%% *}
+apparmor_parser -Q -K -n "$ns" "$work/profile" || fail 'Cannot compile baseline'
+mkdir -- "$nsdir"
+created_ns=yes
+apparmor_parser -a -K -n "$ns" "$work/profile" || fail 'Cannot load child baseline'
+grep -Fxq -- "$qualified (enforce)" /sys/kernel/security/apparmor/profiles ||
+    fail 'Child profile not enforcing'
+printf '%s\n' 'Stopping Jellyfin; existing named volumes will be reused.'
+systemctl stop jellyfin.service || fail 'Cannot stop Jellyfin'
+[ "$(inspect '{{.State.Running}}')" = false ] || fail 'Original container still running'
+podman rename "$id" "$backup" || fail 'Cannot retain original container'
+renamed=yes
+newid=$(podman create --name "$name" --pull=never --user "$user" \
+    --network=bridge --tz=local -p 8096:8096/tcp -p 7359:7359/udp \
+    --security-opt "apparmor=$qualified" \
+    --label "io.rumiai.nas.apparmor-base-sha256=$hash" \
+    -v jellyfin-config:/config:U -v jellyfin-cache:/cache:U \
+    -v "$nas:/srv/nas:ro,rbind,rslave" "$image") || fail 'Cannot recreate Jellyfin'
+mnt=$(podman mount "$newid") || fail 'Cannot access new container writable layer'
+mounted=yes
+[ -d "$mnt/etc" ] && [ ! -L "$mnt/etc" ] || fail 'Unexpected container /etc'
+[ ! -L "$mnt/etc/apparmor.d" ] || fail 'Unexpected symlink in policy directory'
+install -d -m 0755 -o 0 -g 0 "$mnt/etc/apparmor.d"
+install -m 0600 -o 0 -g 0 "$work/profile" "$mnt/etc/apparmor.d/nas-access"
+podman unmount "$newid" || fail 'Cannot release new container rootfs'
+mounted=no
+# Start/reboot restoration reads policy from the actual container. No host profile file.
+install -m 0755 -o 0 -g 0 "$root/apparmor/load" "$loader"
+installed_loader=yes
+install -d -m 0755 /etc/systemd/system/jellyfin.service.d
+printf '[Service]\nExecStartPre=%s jellyfin\n' "$loader" > "$dropin"
+chmod 0644 "$dropin"
+installed_dropin=yes
+systemctl daemon-reload || fail 'Cannot reload service definition'
+systemctl start jellyfin.service || fail 'Cannot start enrolled Jellyfin'
+systemctl is-active --quiet jellyfin.service || fail 'Jellyfin service not active'
+pid=$(podman inspect -f '{{.State.Pid}}' "$name")
+[ "$(cat "/proc/$pid/attr/apparmor/current")" = "$qualified (enforce)" ] ||
+    fail 'Unexpected live Jellyfin policy'
+printf '%s\n' "Jellyfin enrolled: $qualified. Original container retained: $backup."
+printf '%s\n' 'Use sudo ./tools/container-ro jellyfin or sudo ./tools/container-rw jellyfin.'
