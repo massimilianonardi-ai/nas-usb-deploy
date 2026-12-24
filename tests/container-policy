@@ -46,6 +46,13 @@ profile nas-reader flags=(attach_disconnected,mediate_deleted) {
   # END NAS-USB managed RO
 }
 POLICY
+reject()
+{
+    if "$@"; then
+        printf 'Unexpected success: %s\n' "$*" >&2
+        exit 1
+    fi
+}
 ro="$work/container-ro"
 rw="$work/container-rw"
 "$ro" reader
@@ -53,24 +60,24 @@ rw="$work/container-rw"
 [ "$(grep -Fc 'deny /srv/nas{,/,/**} wl,' "$p")" = 1 ]
 "$ro" reader /srv/nas/Movie
 "$rw" reader /srv/nas/Movie
-! grep -Fq 'deny /srv/nas/Movie' "$p"
+reject grep -Fq 'deny /srv/nas/Movie' "$p"
 grep -Fq 'deny /srv/nas{,/,/**} wl,' "$p"
 "$rw" reader
 "$rw" reader
-! grep -Fq 'deny /srv/nas' "$p"
+reject grep -Fq 'deny /srv/nas' "$p"
 grep -Fxq '  file,' "$p"
 cmp "$p" "$work/loaded"
 cp "$p" "$work/before"
-! "$ro" reader '/srv/nas/*'
-! "$ro" reader '/srv/nas/../etc'
-! "$ro" reader /etc
-! "$ro" reader '/srv/nas/.'
-! env ASSIGNED=containers-default "$ro" reader
-! env CONTROL=nas-reader "$ro" reader
-! env FAIL_RELOAD=yes "$ro" reader
+reject "$ro" reader '/srv/nas/*'
+reject "$ro" reader '/srv/nas/../etc'
+reject "$ro" reader /etc
+reject "$ro" reader '/srv/nas/.'
+reject env ASSIGNED=containers-default "$ro" reader
+reject env CONTROL=nas-reader "$ro" reader
+reject env FAIL_RELOAD=yes "$ro" reader
 cmp "$p" "$work/before"
 cmp "$p" "$work/loaded"
 sed -i '/# END NAS-USB managed RO/d' "$p"
-! "$ro" reader
+reject "$ro" reader
 cmp "$work/before" "$work/loaded"
 printf '%s\n' 'PASS: public commands, real parser compilation, idempotency, exact-path removal, scope and failure checks (mocked Podman/kernel)'
