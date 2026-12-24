@@ -66,7 +66,7 @@ sudo ./tools/container-ro jellyfin
 sudo ./tools/container-rw jellyfin
 ```
 
-See [container policy](apparmor/README.md) for one-time enrollment, optional path scope and operational limitations. Existing containers are not automatically migrated.
+See [container-local policy](apparmor/README.md) for the namespace-only implementation candidate and required enrollment. The currently installed containers are not enrolled; do not use the former host-profile implementation.
 
 ## Repository boundary
 

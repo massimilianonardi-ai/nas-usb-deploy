@@ -1,6 +1,6 @@
-# Optional per-container NAS write restriction
+# Container-local AppArmor policy
 
-Run these commands as root on the Podman host, from the checkout:
+**Implementation candidate; actual enrollment on the reference VM is not yet validated.** This replaces the earlier host-root-profile implementation, which did not satisfy the requested isolation.
 
 ```sh
 sudo ./tools/container-ro jellyfin
@@ -9,27 +9,27 @@ sudo ./tools/container-ro jellyfin /srv/nas/Movie
 sudo ./tools/container-rw jellyfin /srv/nas/Movie
 ```
 
-Both take a container name or ID, optionally followed by an absolute literal path within the container; default /srv/nas. Paths are limited to /srv/nas and descendants using ASCII letters, numbers, underscores, dots, hyphens and slash separators; no empty, dot or dot-dot components, trailing slash, spaces or glob expressions. Both commands are idempotent and share one implementation. They work with a prepared rootful Podman container (running or stopped) whose dedicated profile is loaded in enforce mode. No NAS mount changes, restart, signals or container-side privilege changes. They affect only the explicit pathname restriction, including future mounts at that pathname. The rw command removes the exact managed deny rule, not other policy rules, mount RO flags, or POSIX permissions. An ancestor deny still applies; a descendant deny remains when an ancestor rule is removed. Restrictions follow the path, not the disk UUID. Previously opened descriptors and mappings are outside this version's acceptance scope. This is not a guarantee against access through unrelated aliases of the same files.
+The commands run on the host, operate only on a running, enrolled rootful Podman container, and change its own AppArmor child policy namespace. For container jellyfin the namespace is nas-jellyfin, local profile nas-access. The host parser is always called with -n nas-jellyfin and -K (no cache). The profile source is /etc/apparmor.d/nas-access **inside the container**, not a host policy file, bind mount or volume. The host kernel enforces that policy; no host root-namespace profile, host AppArmor configuration, host lock file, mount, container capabilities or other container is changed. The lock is on the existing namespace directory. No restart, signal or change of filesystem mode.
 
-## One-time enrollment (administrator)
+The default path is /srv/nas; optional absolute literal descendant, ASCII letters/digits/dot/underscore/hyphen/slashes, no spaces, dot/dot-dot segments, trailing slash or policy syntax. RO adds a deny rule for that path and subtree; RW removes the exact managed rule, preserving other rules and base policy. Parent restrictions still apply. Existing open descriptors/mappings are excluded from this scope.
 
-A dedicated profile must already be prepared and assigned before using the commands. For a container named jellyfin, its name must be nas-jellyfin, and its sole profile source must be /etc/apparmor.d/nas-jellyfin, owned by root and not writable by group/others. Use the actual reviewed base security policy for that container, with the dedicated profile name and any self-profile references adjusted correctly. Do not reuse the global containers-default profile, and do not replace the base security policy with an unrestricted sample. The Ubuntu Podman 5.7.0 default is generated and its exact distribution source has not yet been verified; the production base profile is not supplied in this change.
+## Required one-time enrollment (not implemented)
 
-Inside the dedicated profile body, add these exact two marker lines (two leading spaces):
+Before either command can succeed, an administrator must prepare a child AppArmor namespace with a reviewed **full base profile preserving the original confinement**, not a permissive overlay, and attach it to the container as the actual enforcing profile. For jellyfin the expected qualified name is :nas-jellyfin:nas-access. The same profile source must exist in the container's own writable layer at /etc/apparmor.d/nas-access, root-owned mode 0600; /etc and /etc/apparmor.d must be root-owned non-writable by others, not symlinks. No host-mounted policy files. Source is self-contained (flatten includes), with exactly one local profile named nas-access and an initially empty block in its body:
 
 ```text
   # BEGIN NAS-USB managed RO
   # END NAS-USB managed RO
 ```
 
-Leave the block empty initially. Load the reviewed profile with apparmor_parser -r -K /etc/apparmor.d/nas-jellyfin, and assign it to the container when creating it via --security-opt apparmor=nas-jellyfin. Existing containers using a shared or unconfined profile are deliberately refused. Their migration/recreation and installer integration are separate steps; no automatic migration or security downgrade.
+The administrator pins the SHA-256 of the baseline file (exact content with one final newline and the empty marker block) in the immutable-at-creation Podman label io.rumiai.nas.apparmor-base-sha256. The command reconstructs that baseline and checks the hash before compiling anything read from the container as host administrator. It accepts only the generated literal deny rules in the managed block. Never use an unreviewed container-supplied policy as privileged parser input.
 
-## Behavior and errors
+The intended runtime assignment is --security-opt apparmor=:nas-jellyfin:nas-access. Upstream Podman 5.7.0 checks the exact profile name against the loaded-profile list; AppArmor documents fully qualified child names in that list. A stack is a different object, not an ordinary loaded profile entry. Actual assignment, signal behavior, preservation of the installed Ubuntu-generated base policy, and reload after host restart have not yet been validated. Do not remove the original default confinement or migrate Jellyfin until that enrollment has been proven. The tools refuse the currently installed shared-profile Jellyfin rather than attempt enrollment or fall back to the host root namespace.
 
-The commands resolve the canonical name through Podman, verify that only the target container is assigned the dedicated profile, verify enforce mode and the root-owned profile source, then serialize updates under a host flock. They add/remove only the managed literal deny rule (write and link) in that profile's marker block. A staged source is compiled with the native parser, then replaces the single loaded profile and is persisted by rename. If persistence fails, the previous source is reloaded; an unsuccessful rollback is explicitly reported. Unexpected interruption between kernel replacement and rename can leave the live policy different from disk; rerun the desired command to reconcile. The tools do not coordinate with independent external changes to profiles or container creation; administer these separately.
+## Failure behavior
 
-Success is exit 0 with a report of the managed rule change, not a proof of effective permissions. Error statuses: 1 invalid invocation name, 2 arguments, 3 privileges, 4 container operand, 5 path scope, 6 literal path, 7 dependency, 8 lock, 9 resolution, 10 canonical name, 11 profile inspection, 12 enrollment, 13 enumeration, 14 container inspection, 15 shared profile, 16 enforce check, 17 policy source, 18/19 file stat, 20 owner, 21 file mode, 22 profile parsing, 23 profile identity, 24 staging, 25 managed block, 26 compilation, 27 replacement, 28 persistence (rollback successful), 29 rollback failure; signals 130. Unhandled host I/O errors may propagate a nonzero shell status.
+Check target ID, namespace, assigned and live enforcing label, unique namespace assignment, internal source ownership and mount scope, trusted baseline hash and candidate parser names. Compile without loading, recheck target, replace only namespaced profile, then atomically persist inside container. On persistence failure, reload the previous namespace policy; rollback failure is reported separately. An interrupted update can leave disk and kernel out of sync. Successful calls report the exact requested rule operation, not a universal proof of access denial. External administrators must not concurrently create/remove/reassign the same namespace. The commands do not grant MAC_ADMIN or writable host securityfs to containers.
 
-## Validation
+Errors are nonzero and include the failing operation; explicit codes 1–39 are in the shared command. The source-level namespace behavior is not physical validation. The tests exercise argument/profile/namespace guards and generation with simulated Podman and kernel boundary; actual namespace assignment and read/write enforcement remain open. No changes to NAS-USB, installers, existing containers or the host root policy.
 
-The local fixture tests/container-policy compiles generated policy using the actual AppArmor parser and exercises command logic using isolated files and simulated Podman inspection/kernel replacement. It does not validate live kernel enforcement or existing-container migration. The separate PoC remains available for physical verification on the NAS VM. No changes to NAS-USB or existing installers.
+Sources: https://www.apparmor.net/man/master/apparmor_parser/ ; https://www.apparmor.net/man/5.0/aa-exec/ ; https://raw.githubusercontent.com/containers/podman/v5.7.0/vendor/go.podman.io/common/pkg/apparmor/apparmor_linux.go .
